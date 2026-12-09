@@ -1,0 +1,206 @@
+# Tests the CANDIDATE scripts. All writing happens inside the temporary folder.
+# The candidate scripts are never pointed at the real tool folder.
+param([Parameter(Mandatory = $true)][string]$Stage)
+$ErrorActionPreference = 'Stop'
+trap { Write-Host "TEST SCRIPT ERROR: $_  (line $($_.InvocationInfo.ScriptLineNumber))"; exit 1 }
+$stage = $Stage
+$manifest = @([IO.File]::ReadAllLines((Join-Path $stage 'manifest.txt')))
+function Test-Manifest {
+    foreach ($entry in $manifest) {
+        $name, $expected = $entry -split '\|'
+        if ((Get-FileHash -LiteralPath (Join-Path $stage $name)).Hash -ne $expected) { return $false }
+    }
+    return ($manifest.Count -eq 5)
+}
+if (-not (Test-Manifest)) { Write-Host 'Drafts do not match their fingerprint list. Tests not run.'; exit 1 }
+$realTools = 'C:\Prodocs\CitationOCR_New\Testing\Phase1_Inventory'
+$realInput = 'C:\Prodocs\CitationOCR_New\Input\Incoming_Batches\Sample_Batch_001'
+$base = Join-Path $PSScriptRoot ("cand_" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+$in = Join-Path $base 'input'; $work = Join-Path $base 'work'; $copy = Join-Path $base 'realcopy'
+New-Item -ItemType Directory -Path $in, $work, $copy | Out-Null
+Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+$script:passed = 0; $script:failures = 0
+function Assert-That($Condition, $Name) {
+    if ($Condition) { Write-Host "PASS  $Name"; $script:passed++ } else { Write-Host "FAIL  $Name"; $script:failures++ }
+}
+
+Write-Host "--- Shared functions ---"
+. (Join-Path $stage 'Inventory.Common.ps1')
+function New-Row($Type, $Certainty, $Applicable, $Evidence, $Other = '') {
+    [pscustomobject]@{ DocumentType = $Type; Certainty = $Certainty; FieldsApplicable = $Applicable; Evidence = $Evidence; OtherDescription = $Other }
+}
+Assert-That (@(Test-InventoryRow (New-Row 'Notice' 'Confirmed' 'Partial' 'title')).Count -eq 0) 'Test-InventoryRow accepts a complete Confirmed row'
+Assert-That (@(Test-InventoryRow (New-Row 'Notice' 'Uncertain' 'Partial' '')).Count -eq 0) 'Test-InventoryRow accepts Uncertain without evidence'
+Assert-That (@(Test-InventoryRow (New-Row 'Notice' 'Confirmed' 'Partial' '')).Count -eq 1) 'Test-InventoryRow rejects Confirmed without evidence'
+Assert-That (@(Test-InventoryRow (New-Row 'Unidentified' 'Confirmed' 'No' 'x')).Count -eq 1) 'Test-InventoryRow rejects Confirmed Unidentified'
+Assert-That (@(Test-InventoryRow (New-Row 'Other' 'Uncertain' 'No' '')).Count -eq 1) 'Test-InventoryRow rejects Other without description'
+Assert-That (@(Test-InventoryRow (New-Row '' 'Not reviewed' '' '')).Count -ge 3) 'Test-InventoryRow rejects an unreviewed row'
+$full = [ordered]@{}; foreach ($n in $FieldNames) { $full[$n] = 'Present' }
+Assert-That ($FieldNames.Count -eq 21) '21 field names'
+Assert-That ((Get-UnrecordedFieldCount $null) -eq 21) 'Get-UnrecordedFieldCount: no record = 21'
+Assert-That ((Get-UnrecordedFieldCount ([pscustomobject]$full)) -eq 0) 'Get-UnrecordedFieldCount: complete = 0'
+$full.Time = ''; $full.Sex = 'maybe'
+Assert-That ((Get-UnrecordedFieldCount ([pscustomobject]$full)) -eq 2) 'Get-UnrecordedFieldCount: blank and invalid counted'
+
+Write-Host "`n--- Window, synthetic images ---"
+foreach ($i in 1..6) {
+    $bmp = New-Object System.Drawing.Bitmap(1700, 2200)
+    $g = [System.Drawing.Graphics]::FromImage($bmp); $g.Clear([System.Drawing.Color]::White)
+    $g.DrawString("SYNTHETIC TEST PAGE $i", (New-Object System.Drawing.Font('Arial', 90, [System.Drawing.GraphicsUnit]::Pixel)), [System.Drawing.Brushes]::Black, 80, 80)
+    $g.Dispose(); $bmp.SetResolution(300, 300)
+    $bmp.Save((Join-Path $in "TEST_$i.TIF"), [System.Drawing.Imaging.ImageFormat]::Tiff); $bmp.Dispose()
+}
+function Invoke-Tool($Script, $InDir, $WorkDirectory) {
+    $out = & powershell.exe -NoProfile -File (Join-Path $stage $Script) -InputDir $InDir -WorkDir $WorkDirectory
+    [pscustomobject]@{ Code = $LASTEXITCODE; Text = ($out -join "`n") }
+}
+function Get-Part($Text, $From, $To) { $s = $Text.IndexOf($From); $e = $Text.IndexOf($To, $s + 1); if ($e -lt 0) { $e = $Text.Length }; $Text.Substring($s, $e - $s).Trim() }
+[void](Invoke-Tool '1_Create_Image_List.ps1' $in $work)
+$csv = Join-Path $work 'image_inventory.csv'; $fieldsCsv = Join-Path $work 'image_fields.csv'
+# One image classified "earlier": type saved, no field answers yet
+$seed = @(Import-Table $csv)
+$seed[0].DocumentType = 'Notice'; $seed[0].Certainty = 'Uncertain'; $seed[0].FieldsApplicable = 'Partial'; $seed[0].ReviewedAt = '2026-01-01 10:00'
+Export-Table -Rows $seed -Columns $InventoryColumns -Path $csv
+
+. (Join-Path $stage '2_Classify_Images.ps1') -InputDir $in -WorkDir $work -NoShow
+$ErrorActionPreference = 'Stop'
+$form.WindowState = 'Normal'; $form.StartPosition = 'Manual'; $form.Location = New-Object System.Drawing.Point(-3000, -3000)
+$form.Size = New-Object System.Drawing.Size(1280, 900); $form.Show(); [System.Windows.Forms.Application]::DoEvents()
+function Get-Answered { @($FieldNames | Where-Object { Get-FieldAnswer $_ }).Count }
+Assert-That ($script:Index -eq 1) 'opens at the first unreviewed image'
+[void]$script:FieldBoxes['CitationNo'][0].Focus(); [void]$script:FieldBoxes['Time'][1].Focus(); [System.Windows.Forms.Application]::DoEvents()
+Assert-That ((Get-Answered) -eq 0 -and $typeBox.SelectedIndex -eq -1 -and $certaintyBox.SelectedIndex -eq -1 -and $applicableBox.SelectedIndex -eq -1) 'nothing is filled in automatically, even after focus'
+$script:FieldBoxes['Time'][0].Checked = $true; $script:FieldBoxes['Time'][1].Checked = $true
+Assert-That ((Get-FieldAnswer 'Time') -eq 'Absent' -and -not $script:FieldBoxes['Time'][0].Checked) 'only one answer per field'
+$script:Dirty = $false; Show-Row 2; Show-Row 1
+Assert-That ((Get-Answered) -eq 0) 'unsaved ticks are not kept'
+
+$typeBox.SelectedItem = 'Notice'; $certaintyBox.SelectedItem = 'Confirmed'; $applicableBox.SelectedItem = 'Partial'; $evidenceBox.Text = 'Printed title'
+Assert-That ((@(Save-CurrentRow) -join ' ') -match 'Answer all 21 fields' -and -not (Test-Path $fieldsCsv)) 'cannot save with blank fields'
+Set-FieldAnswer 'Traffic' 'Absent'
+$fillPresentButton.PerformClick()
+Assert-That ((Get-Answered) -eq 21 -and (Get-FieldAnswer 'Traffic') -eq 'Absent') 'Set unanswered to Present keeps earlier answers'
+$saveButton.PerformClick()
+Assert-That ($script:Index -eq 2 -and @(Import-Table $fieldsCsv).Count -eq 1) 'Save and Next button saves and moves on'
+
+# Earlier classified image: add fields only, classification bytes must not change
+$previousButton.PerformClick(); $previousButton.PerformClick()
+Assert-That ($script:Index -eq 0 -and $typeBox.SelectedItem -eq 'Notice' -and (Get-Answered) -eq 0) 'earlier classification loads with blank fields'
+$hash = (Get-FileHash $csv).Hash
+$allAbsentButton.PerformClick(); Set-FieldAnswer 'CitationNo' 'Present'; Set-FieldAnswer 'Color' 'Undetermined'
+Assert-That (@(Save-CurrentRow).Count -eq 0 -and (Get-FileHash $csv).Hash -eq $hash) 'adding fields leaves the inventory file byte-for-byte unchanged'
+Show-Row 0
+Assert-That ((Get-FieldAnswer 'CitationNo') -eq 'Present' -and (Get-FieldAnswer 'Color') -eq 'Undetermined' -and (Get-FieldAnswer 'Sex') -eq 'Absent') 'field answers reload'
+$nextOpenButton.PerformClick()
+Assert-That ($script:Index -eq 2) 'next incomplete image button'
+$nextButton.PerformClick()
+Assert-That ($script:Index -eq 3 -and $script:Rows[2].Certainty -eq 'Not reviewed') 'Skip leaves the image Not reviewed'
+
+# Locked field file
+$typeBox.SelectedItem = 'Notice'; $certaintyBox.SelectedItem = 'Uncertain'; $applicableBox.SelectedItem = 'Partial'
+$fillPresentButton.PerformClick(); Set-FieldAnswer 'Class' 'Absent'
+$lock = [IO.File]::Open($fieldsCsv, 'Open', 'Read', 'None'); $problem = @(Save-CurrentRow) -join ' '; $lock.Close()
+Assert-That ($problem -match 'could not be saved' -and $script:Dirty) 'locked field file gives a message and keeps answers on screen'
+Assert-That (@(Save-CurrentRow).Count -eq 0 -and @(Import-Table $fieldsCsv).Count -eq 3) 'retry saves'
+
+$script:Dirty = $false; Show-Row 1; [System.Windows.Forms.Application]::DoEvents(); Update-Picture; [System.Windows.Forms.Application]::DoEvents()
+Assert-That (($fillPresentButton.Bottom -le $fieldPanel.ClientSize.Height) -and ($script:FieldBoxes['NonTraffic'][2].Right -le $fieldPanel.ClientSize.Width)) 'all 21 fields and buttons fit in the window'
+$shot = New-Object System.Drawing.Bitmap($form.Width, $form.Height)
+$form.DrawToBitmap($shot, (New-Object System.Drawing.Rectangle(0, 0, $form.Width, $form.Height)))
+$shot.Save((Join-Path $PSScriptRoot 'candidate_window.png'), [System.Drawing.Imaging.ImageFormat]::Png); $shot.Dispose()
+$script:Dirty = $false; $form.Close(); Close-CurrentImage
+
+Write-Host "`n--- Report: Confirmed and Uncertain kept separate ---"
+# So far: image 2 = Confirmed Notice (Traffic Absent); images 1 and 4 = Uncertain Notice
+$workBefore = Get-ChildItem $work | ForEach-Object { "$($_.Name) $((Get-FileHash $_.FullName).Hash)" }
+$r1 = Invoke-Tool '3_Check_Inventory.ps1' $in $work
+$workAfter = Get-ChildItem $work | ForEach-Object { "$($_.Name) $((Get-FileHash $_.FullName).Hash)" }
+Assert-That ($r1.Code -eq 2 -and $r1.Text -match 'RESULT: NOT COMPLETE') 'check script runs to the end'
+Assert-That (($workBefore -join ';') -eq ($workAfter -join ';')) 'check script changes no data file'
+$a1 = Get-Part $r1.Text '5A.' '5B.'; $b1 = Get-Part $r1.Text '5B.' 'RESULT:'
+Assert-That ($a1 -match 'Notice - field answers from 1 of 1 Confirmed' -and $a1 -match 'Absent on all recorded: Traffic' -and $a1 -notmatch 'PROVISIONAL|Uncertain image|Varies|Undetermined') '5A uses the Confirmed image only'
+Assert-That ($b1 -match 'Notice - field answers from 2 of 2 Uncertain' -and $b1 -match 'PROVISIONAL Includes Undetermined: Color' -and $b1 -match 'PROVISIONAL Varies') '5B uses Uncertain images only, marked provisional'
+Assert-That ($r1.Text -match 'Confirmed type: 1 image' -and $r1.Text -match 'Uncertain type: 2 image') 'Section 4 counts them separately'
+# Change every Uncertain answer; 5A must not move
+$f = @(Import-Table $fieldsCsv)
+foreach ($rec in $f | Where-Object FileName -ne 'TEST_2.TIF') { foreach ($n in $FieldNames) { $rec.$n = 'Absent' } }
+Export-Table -Rows $f -Columns $FieldColumns -Path $fieldsCsv
+$r2 = Invoke-Tool '3_Check_Inventory.ps1' $in $work
+Assert-That ((Get-Part $r2.Text '5A.' '5B.') -ceq $a1 -and (Get-Part $r2.Text '5B.' 'RESULT:') -cne $b1) 'changing Uncertain answers does not alter 5A'
+Assert-That ($r2.Text -match 'Contradictions to correct in the window: 2') 'contradictions are reported'
+# Change the Confirmed answers; 5B must not move
+foreach ($rec in $f | Where-Object FileName -eq 'TEST_2.TIF') { foreach ($n in $FieldNames) { $rec.$n = 'Undetermined' } }
+Export-Table -Rows $f -Columns $FieldColumns -Path $fieldsCsv
+$r3 = Invoke-Tool '3_Check_Inventory.ps1' $in $work
+Assert-That ((Get-Part $r3.Text '5B.' 'RESULT:') -ceq (Get-Part $r2.Text '5B.' 'RESULT:')) 'changing Confirmed answers does not alter 5B'
+# A Confirmed row without evidence must not count
+$rows = @(Import-Table $csv); $rows[1].Evidence = ''; Export-Table -Rows $rows -Columns $InventoryColumns -Path $csv
+$r4 = Invoke-Tool '3_Check_Inventory.ps1' $in $work
+Assert-That ((Get-Part $r4.Text '5A.' '5B.') -match 'No images in this part yet') 'incomplete Confirmed row cannot establish applicability'
+
+Write-Host "`n--- Field answers for files missing from the inventory are kept ---"
+$orphan = [ordered]@{ FileName = 'REMOVED_FILE.TIF' }
+foreach ($n in $FieldNames) { $orphan[$n] = 'Absent' }
+$orphan.Time = 'Present'; $orphan.SavedAt = '2026-01-01 10:00'
+Export-Table -Rows (@(Import-Table $fieldsCsv) + [pscustomobject]$orphan) -Columns $FieldColumns -Path $fieldsCsv
+$orphanBefore = (Import-Table $fieldsCsv | Where-Object FileName -eq 'REMOVED_FILE.TIF').PSObject.Properties.Value -join '|'
+. (Join-Path $stage '2_Classify_Images.ps1') -InputDir $in -WorkDir $work -NoShow
+$ErrorActionPreference = 'Stop'
+Show-Row 5; $typeBox.SelectedItem = 'Notice'; $certaintyBox.SelectedItem = 'Uncertain'; $applicableBox.SelectedItem = 'No'
+foreach ($n in $FieldNames) { Set-FieldAnswer $n 'Absent' }
+$countBefore = @(Import-Table $fieldsCsv).Count
+$saveProblems = @(Save-CurrentRow)
+$orphanAfter = (Import-Table $fieldsCsv | Where-Object FileName -eq 'REMOVED_FILE.TIF').PSObject.Properties.Value -join '|'
+Assert-That ($saveProblems.Count -eq 0 -and @(Import-Table $fieldsCsv).Count -eq ($countBefore + 1)) 'a new save adds its own record'
+Assert-That ($orphanAfter -and $orphanAfter -ceq $orphanBefore) 'record for a missing file is kept unchanged'
+Close-CurrentImage
+
+# From here on, real data is used only through COPIES in the temporary folder.
+$copyCheck = Join-Path $base 'realcheck'
+New-Item -ItemType Directory -Path $copyCheck | Out-Null
+foreach ($name in 'image_inventory.csv', 'image_fields.csv') {
+    $source = Join-Path $realTools $name
+    if (Test-Path -LiteralPath $source) { Copy-Item -LiteralPath $source -Destination $copyCheck; Copy-Item -LiteralPath $source -Destination $copy }
+}
+$realRows = @(Import-Table (Join-Path $copyCheck 'image_inventory.csv'))
+$openCount = @($realRows | Where-Object Certainty -eq 'Not reviewed').Count
+$doneRows = @($realRows | Where-Object Certainty -ne 'Not reviewed')
+
+Write-Host "`n--- Candidate check script on a copy of your inventory ---"
+$real = Invoke-Tool '3_Check_Inventory.ps1' $realInput $copyCheck
+Assert-That ($real.Code -eq 2 -and $real.Text -match 'differs from step 1: 0' -and $real.Text -match "Images not reviewed: $openCount\b" -and $real.Text -match '5B\.') "runs to the end; $openCount not reviewed; 0 TIFFs differ"
+
+Write-Host "`n--- Preservation, using a COPY of your inventory ---"
+$copyCsv = Join-Path $copy 'image_inventory.csv'
+$h = (Get-FileHash $copyCsv).Hash
+. (Join-Path $stage '2_Classify_Images.ps1') -InputDir $realInput -WorkDir $copy -NoShow
+$ErrorActionPreference = 'Stop'
+$loaded = 0; $firstDone = -1
+foreach ($done in $doneRows) {
+    $i = [array]::IndexOf([string[]]@($script:Rows | ForEach-Object { $_.FileName }), [string]$done.FileName)
+    if ($firstDone -lt 0) { $firstDone = $i }
+    Show-Row $i
+    if ($picture.Image -and [string]$typeBox.SelectedItem -eq $done.DocumentType -and [string]$certaintyBox.SelectedItem -eq $done.Certainty -and [string]$applicableBox.SelectedItem -eq $done.FieldsApplicable) { $loaded++ }
+}
+Assert-That ($doneRows.Count -gt 0 -and $loaded -eq $doneRows.Count) "your $($doneRows.Count) saved classifications load correctly"
+Show-Row $firstDone; foreach ($n in $FieldNames) { Set-FieldAnswer $n 'Undetermined' }   # dummy test answers, copy only
+Assert-That (@(Save-CurrentRow).Count -eq 0 -and (Get-FileHash $copyCsv).Hash -eq $h) 'adding fields to a saved image leaves the inventory copy unchanged'
+Close-CurrentImage
+
+Write-Host "`n--- Final verification ---"
+Assert-That (Test-Manifest) 'drafts still match their fingerprint list'
+$old = @([IO.File]::ReadAllLines((Join-Path $stage 'baseline.txt')))
+$now = @(@(Get-ChildItem -LiteralPath $realInput -File) + @(Get-ChildItem -LiteralPath $realTools -File -Recurse) | Sort-Object FullName | ForEach-Object { "$($_.FullName)|$($_.Length)|$($_.LastWriteTimeUtc.Ticks)|$((Get-FileHash -LiteralPath $_.FullName).Hash)" })
+$differences = @(Compare-Object $old $now).Count
+Assert-That ($old.Count -eq $now.Count -and $differences -eq 0) "project files unchanged since baseline ($($old.Count) before, $($now.Count) now, $differences differences)"
+$inventory = @(Import-Table (Join-Path $realTools 'image_inventory.csv'))
+$match = @($inventory | Where-Object { (Get-FileHash -LiteralPath (Join-Path $realInput $_.FileName)).Hash -eq $_.SHA256 }).Count
+Assert-That ($inventory.Count -eq 110 -and $match -eq 110) "TIFFs matching the step 1 fingerprints: $match of $($inventory.Count)"
+$inventoryHash = (Get-FileHash (Join-Path $realTools 'image_inventory.csv')).Hash
+Assert-That ($inventoryHash -eq (Get-FileHash (Join-Path $realTools 'image_inventory_backup_20261130_205731.csv')).Hash) 'inventory identical to its saved backup'
+Write-Host "Inventory fingerprint: $inventoryHash"
+
+Write-Host "`nTESTS: $script:passed passed, $script:failures failed"
+[IO.File]::WriteAllText((Join-Path $stage 'test_result.txt'), "passed=$script:passed failed=$script:failures")
+if ($script:failures -gt 0) { exit 1 }
+exit 0

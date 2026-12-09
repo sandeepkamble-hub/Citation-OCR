@@ -1,0 +1,2 @@
+- [Approve before run or modify](approve-before-run-or-modify.md) — explain, wait for explicit approval, no bulk classification
+- [Phase 1 inventory resume](phase1-inventory-resume.md) — paused 2026-11-30; read the handoff note first

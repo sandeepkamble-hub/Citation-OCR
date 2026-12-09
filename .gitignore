@@ -1,0 +1,22 @@
+# Whitelist: only code, tests, packaging scripts and documentation go to GitHub.
+# Images, CSV outputs, logs, models, built programs and test outputs hold personal data or are large: never pushed.
+/*
+!/.gitignore
+!/CLAUDE.md
+!/Source_Code/
+!/Packaging/
+!/Documentation/
+!/Testing/
+/Testing/*
+!/Testing/App_Tests/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.csv
+*.tif
+*.tiff
+*.TIF
+*.exe
+*.onnx
+*.safetensors
+*.bak.json

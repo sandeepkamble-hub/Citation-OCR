@@ -1,0 +1,87 @@
+"""Turns the text found for a field into a CSV value, or says why it cannot.
+
+The approved rules in Testing/Evaluation/Phase1b/src/field_scoring.py are imported and not changed. Extraction
+differs from them in two documented ways:
+- AM/PM: only A, AM, P and PM are accepted (owner instruction for Step 1).
+- Free text: a slash is kept, never removed (owner instruction for Step 1).
+No length limits are applied to free-text or Class values.
+"""
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "Testing" / "Evaluation" / "Phase1b" / "src"))
+import field_scoring as rules  # noqa: E402
+
+FREE_TEXT = rules.FREE_TEXT_FIELDS
+UNSUPPORTED, NOT_COVERED, BAD_CHARACTERS = "unsupported_format", "no_approved_rule", "unsupported_characters"
+PRINTED_CHOICES = "conflicting_values"
+AMPM_VALUES = {"A": "A", "AM": "A", "P": "P", "PM": "P"}
+AMPM_LIKE = r"[AaPp]\.?(?:\s?[Mm]\.?)?"   # looks like AM/PM; only AMPM_VALUES are accepted
+
+
+def ampm(text):
+    """'A' or 'P' for exactly A, AM, P or PM (ignoring case), otherwise ''."""
+    return AMPM_VALUES.get(text.strip().upper(), "")
+
+
+def looks_like_ampm(text):
+    return bool(re.fullmatch(AMPM_LIKE, text.strip()))
+
+
+def split_time(text):
+    """(time, ampm, time reason, ampm reason). An unsupported AM/PM form does not stop the time being used."""
+    found = re.fullmatch(r"(\d{1,2}\s?:?\s?\d{2})\s*(.*)", text.strip())
+    if not found or not re.fullmatch(rf"(?:\s*/?\s*{AMPM_LIKE})*", found[2]):
+        return "", "", UNSUPPORTED, ""
+    value = rules.normalize("Time", re.sub(r"\s", "", found[1]))
+    if value == rules.NOT_COVERED:
+        return "", "", NOT_COVERED, ""
+    if not value:
+        return "", "", UNSUPPORTED, ""
+    marks = re.findall(AMPM_LIKE, found[2])
+    if len(marks) > 1:
+        return value, "", "", PRINTED_CHOICES
+    mark = ampm(marks[0]) if marks else ""
+    return value, mark, "", UNSUPPORTED if marks and not mark else ""
+
+
+def _free_text(text):
+    cleaned = re.sub("[\"'’‘“”,.]", "", text)  # approved: quotes, apostrophes, commas, periods
+    cleaned = " ".join(cleaned.split())
+    if not re.search(r"[A-Za-z0-9]", cleaned):
+        return "", UNSUPPORTED
+    if re.search(r"[^A-Za-z0-9\-/ ]", cleaned):
+        return "", BAD_CHARACTERS  # no rule for it: recorded, never removed silently
+    return cleaned, ""
+
+
+def _weight_unit(text):
+    """'180 LBS' misread by one letter (for example '180 LRS') becomes '180'. Anything else is returned as it is."""
+    found = re.fullmatch(r"(\d{2,3})\s*([A-Za-z]{3})", text)
+    return found[1] if found and rules.edit_distance(found[2].upper(), "LBS") <= 1 else text
+
+
+def parse(field, text):
+    """(value, reason) for a single field. Not used for Time, AMPM, Race/Ethnicity or CitationNo."""
+    text = text.strip()
+    if field in FREE_TEXT:
+        return _free_text(text)
+    if field in ("Weight", "DateOfViolation", "Height"):
+        text = text.strip(" -_.:|,;")   # table lines and specks the OCR reads next to a value ("160-")
+    if field == "Weight":
+        text = _weight_unit(text)
+    value = rules.normalize(field, text)  # Class: first alphabetic character, as approved
+    if field == "DateOfViolation" and (not value or value == rules.NO_DATE) and re.search(r"\d\.\d", text):
+        value = rules.normalize(field, re.sub(r"(?<=\d)\.(?=\d)", "", text))   # "1.1/18/26": a speck inside a digit pair
+    if not value or (field == "DateOfViolation" and value == rules.NO_DATE):
+        return "", UNSUPPORTED
+    return value, ""
+
+
+def race_ethnicity(variant, text):
+    """((race, ethnicity), reason). variant is the caption as listed in captions.py."""
+    race, ethnicity = rules.split_race_ethnicity(variant, text)
+    if race == rules.NOT_COVERED:
+        return ("", ""), NOT_COVERED
+    return (race, ethnicity), "" if race else UNSUPPORTED

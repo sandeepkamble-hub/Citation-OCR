@@ -1,0 +1,245 @@
+# Builds the PROPOSED script versions in a temporary folder and validates them.
+# Reads the project files. Writes only inside the temporary folder.
+$ErrorActionPreference = 'Stop'
+trap { Write-Host "BUILD ERROR: $_"; exit 1 }
+$tools = 'C:\Prodocs\CitationOCR_New\Testing\Phase1_Inventory'
+$dir = 'C:\Prodocs\CitationOCR_New\Input\Incoming_Batches\Sample_Batch_001'
+# A new staging folder on every run, so old drafts can never be reused.
+$stage = Join-Path $PSScriptRoot ('staging_' + (Get-Date -Format 'yyyyMMdd_HHmmss') + '_' + [guid]::NewGuid().ToString('N').Substring(0, 6))
+$utf8 = New-Object Text.UTF8Encoding($false)
+
+# ---- Baseline of every project file that matters (taken before anything else)
+$watch = @(Get-ChildItem -LiteralPath $dir -File) + @(Get-ChildItem -LiteralPath $tools -File -Recurse)
+$state = $watch | Sort-Object FullName | ForEach-Object { "$($_.FullName)|$($_.Length)|$($_.LastWriteTimeUtc.Ticks)|$((Get-FileHash -LiteralPath $_.FullName).Hash)" }
+Write-Host "Baseline taken for $($state.Count) project files"
+
+function Get-ParseErrors([string]$Code) {
+    $tokens = $null; $errors = $null
+    [void][System.Management.Automation.Language.Parser]::ParseInput($Code, [ref]$tokens, [ref]$errors)
+    return @($errors)
+}
+
+# ---- Window script: remove the unused manual field table
+$win = [IO.File]::ReadAllText("$tools\2_Classify_Images.ps1")
+$a = $win.IndexOf('# ---------------------------------------------------------------- per-type field table')
+$b = $win.IndexOf('# ---------------------------------------------------------------- window events and start')
+if ($a -lt 0 -or $b -le $a) { throw 'Window script markers not found' }
+$removed = $win.Substring($a, $b - $a)
+$newWin = $win.Remove($a, $b - $a)
+
+# ---- Window script: never drop saved field answers for files missing from the inventory
+$saveFunction = @'
+function Save-FieldRecords {
+    $output = @(foreach ($r in $script:Rows) { if ($script:FieldRecords.ContainsKey($r.FileName)) { $script:FieldRecords[$r.FileName] } })
+    # Keep saved answers for files that are not in the current inventory, so none are lost.
+    $listed = @($script:Rows | ForEach-Object { $_.FileName })
+    $output += @($script:FieldRecords.Keys | Where-Object { $listed -notcontains $_ } | Sort-Object | ForEach-Object { $script:FieldRecords[$_] })
+    Export-Table -Rows $output -Columns $FieldColumns -Path $script:FieldsPath
+}
+'@
+$found = [regex]::Matches($newWin, '(?s)function Save-FieldRecords \{.*?\r?\n\}')
+if ($found.Count -ne 1) { throw 'Save-FieldRecords not found exactly once' }
+$wnl = if ($newWin.Contains("`r`n")) { "`r`n" } else { "`n" }
+$newWin = $newWin.Substring(0, $found[0].Index) + ($saveFunction -replace '\r?\n', $wnl) + $newWin.Substring($found[0].Index + $found[0].Length)
+
+# ---- Check script: Section 4 loop and Section 5
+$check = [IO.File]::ReadAllText("$tools\3_Check_Inventory.ps1")
+$nl = if ($check.Contains("`r`n")) { "`r`n" } else { "`n" }
+
+$section4 = @'
+foreach ($group in $groups) {
+    Write-Host $group.Name
+    foreach ($certainty in $CertaintyChoices) {
+        $subset = @($group.Group | Where-Object { $_.Certainty -eq $certainty })
+        if ($subset.Count -eq 0) { continue }
+        $applicable = (@($subset | Group-Object FieldsApplicable | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', ')
+        $examples = (@($subset | Select-Object -First 3 | ForEach-Object { $_.FileName }) -join ', ')
+        Write-Host "    $certainty type: $($subset.Count) image(s)"
+        Write-Host "        21 fields apply: $applicable"
+        Write-Host "        examples: $examples"
+    }
+}
+'@
+
+$section5 = @'
+Write-Host "`n=== 5. Fields by document type (calculated from your per-image answers) ==="
+$parts = @(
+    @{ Certainty = 'Confirmed'; Prefix = ''; Title = '5A. Based on CONFIRMED document-type images' }
+    @{ Certainty = 'Uncertain'; Prefix = 'PROVISIONAL '; Title = '5B. Based on UNCERTAIN document-type images (provisional, not confirmed applicability)' }
+)
+foreach ($part in $parts) {
+    Write-Host "`n$($part.Title)"
+    # Only complete classifications of this certainty are used. The two are never added together.
+    $subset = @($reviewed | Where-Object { $_.Certainty -eq $part.Certainty -and @(Test-InventoryRow $_).Count -eq 0 })
+    if ($subset.Count -eq 0) { Write-Host '  No images in this part yet.'; continue }
+    $typeGroups = $subset | Group-Object {
+        if ($flagged -contains $_.FileName -and $_.DocumentType -eq 'Other') { 'Other: [text hidden]' } else { Get-TypeLabel $_ }
+    } | Sort-Object Name
+    foreach ($typeGroup in $typeGroups) {
+        $answered = @($typeGroup.Group | ForEach-Object { $records[$_.FileName] } |
+                Where-Object { (Get-UnrecordedFieldCount $_) -eq 0 })
+        Write-Host "  $($typeGroup.Name) - field answers from $($answered.Count) of $($typeGroup.Count) $($part.Certainty) image(s)"
+        if ($answered.Count -eq 0) { continue }
+        $summary = [ordered]@{ 'Present on all recorded' = @(); 'Absent on all recorded' = @(); 'Varies' = @(); 'Includes Undetermined' = @() }
+        foreach ($field in $FieldNames) {
+            $p = @($answered | Where-Object { $_.$field -eq 'Present' }).Count
+            $a = @($answered | Where-Object { $_.$field -eq 'Absent' }).Count
+            $u = $answered.Count - $p - $a
+            if ($u -gt 0) { $summary['Includes Undetermined'] += "$field (present $p, absent $a, undetermined $u)" }
+            elseif ($a -eq 0) { $summary['Present on all recorded'] += $field }
+            elseif ($p -eq 0) { $summary['Absent on all recorded'] += $field }
+            else { $summary['Varies'] += "$field (present $p, absent $a)" }
+        }
+        foreach ($key in $summary.Keys) {
+            if ($summary[$key].Count) { Write-Host "      $($part.Prefix)${key}: $($summary[$key] -join ', ')" }
+        }
+    }
+}
+'@
+
+$i4 = $check.IndexOf('foreach ($group in $groups) {')
+$j4 = $check.IndexOf('if ($reviewed.Count -eq 0)')
+if ($i4 -lt 0 -or $j4 -le $i4) { throw 'Section 4 markers not found' }
+$newCheck = $check.Substring(0, $i4) + ($section4 -replace '\r?\n', $nl) + $nl + $check.Substring($j4)
+$line = [regex]::Match($newCheck, '\$typeLabels = @\(\)\r?\n')
+if (-not $line.Success) { throw 'typeLabels line not found' }
+$newCheck = $newCheck.Remove($line.Index, $line.Length)
+$i5 = $newCheck.IndexOf('Write-Host "`n=== 5. Field table')
+$m5 = [regex]::Match($newCheck, "Write-Host ''\r?\nif \(\`$issues -eq 0\)")
+if ($i5 -lt 0 -or -not $m5.Success -or $m5.Index -le $i5) { throw 'Section 5 markers not found' }
+$newCheck = $newCheck.Substring(0, $i5) + ($section5 -replace '\r?\n', $nl) + $nl + $nl + $newCheck.Substring($m5.Index)
+
+# ---- README
+$readme = [IO.File]::ReadAllText("$tools\README.md") -replace '\r\n', "`n"
+function Set-Part([string]$Text, [string]$From, [string]$To, [string]$With) {
+    $s = $Text.IndexOf($From); $e = $Text.IndexOf($To)
+    if ($s -lt 0 -or $e -le $s) { throw "README markers not found: $From" }
+    return $Text.Substring(0, $s) + (($With -replace '\r\n', "`n").TrimEnd() + "`n`n") + $Text.Substring($e)
+}
+$readme = Set-Part $readme '## Files' '## Commands' @'
+## Files
+
+| File | What it does | Changes files? |
+|---|---|---|
+| `1_Create_Image_List.ps1` | Lists every TIFF with size, DPI, pages and fingerprint | Creates `image_inventory.csv` once |
+| `2_Classify_Images.ps1` | Window for entering the type and fields of each image | Saves your answers |
+| `3_Check_Inventory.ps1` | Checks completeness and that no TIFF changed | No (read-only) |
+| `Inventory.Common.ps1` | Shared rules used by the three scripts | No |
+| `image_inventory.csv` | One row per image: properties, type, certainty, evidence | |
+| `image_fields.csv` | 21 field answers per saved image (created on first save) | |
+| `image_inventory_backup_*.csv` | Copy of the inventory made before the tools were revised | |
+| `image_inventory_old_128*` | Earlier list for the previous 128-image sample set | |
+| `script_backup_*` folders | Copies of earlier script versions | |
+'@
+$readme = Set-Part $readme '## "21 fields apply?"' '## Privacy' @'
+## The 21 field answers
+
+| Answer | Meaning |
+|---|---|
+| Present | The caption, check box or value place is on the page, even if empty or unreadable |
+| Absent | It is not on the page |
+| Unsure | You cannot tell (saved as `Undetermined`) |
+
+- AMPM is Present with AM/PM check boxes, or AM/PM/A/P written after the time.
+- CitationNo is Present when the number's place is on the page, with or without a caption.
+- Ethnicity is Present only with a `Race/Ethnicity` caption.
+- **Set unanswered to Present** fills only the blank fields. Mark the exceptions first.
+- **All absent** is for pages with none of the 21 fields.
+- All 21 must be answered before an image can be saved.
+- Images saved earlier only need their field answers added. Their saved type and certainty
+  are rewritten only if you change them.
+
+## "21 fields apply?"
+
+| Answer | Meaning |
+|---|---|
+| Yes | All 21 fields are Present |
+| Partial | Some are Present and some are not |
+| No | All 21 are Absent |
+| Uncertain | You cannot tell |
+
+## Check report
+
+- Section 4 counts Confirmed and Uncertain images separately.
+- Section 5A summarises fields from Confirmed document-type images only.
+- Section 5B summarises Uncertain document-type images. It is provisional and does not
+  establish which fields apply to a document type.
+- Incomplete answers are not used in Section 5. Section 3 lists them.
+
+## Reference: what the Excel shows
+
+Source: `Requirements\Revised-CITATION_NEW_Phase 1 field-MUMBAI.XLS`.
+The owner says the file-name groups *almost* match Excel Sample1 to Sample11.
+Use this only to resolve confusion. The page you see decides the answer.
+
+| Field | Excel sample columns |
+|---|---|
+| AMPM check boxes | Available in samples 8, 9 and 11 only. AM/PM may also be written after the time |
+| Race | Not available in samples 8 to 11 |
+| Ethnicity | Not available in any sample (there is no separate field) |
+| VehicleType | Available in sample 2 only |
+| Class | Not available in sample 2 |
+| Traffic, NonTraffic | Not available in any sample |
+| All other fields | Available in all samples |
+'@
+
+# ---- Validate in memory BEFORE any candidate file is saved
+$common = [IO.File]::ReadAllText("$tools\Inventory.Common.ps1")
+$step1 = [IO.File]::ReadAllText("$tools\1_Create_Image_List.ps1")
+$candidates = [ordered]@{
+    'Inventory.Common.ps1'    = $common      # not modified
+    '1_Create_Image_List.ps1' = $step1       # not modified
+    '2_Classify_Images.ps1'   = $newWin
+    '3_Check_Inventory.ps1'   = $newCheck
+}
+$bad = 0
+Write-Host "`n--- Syntax validation ---"
+foreach ($name in $candidates.Keys) {
+    $errors = Get-ParseErrors $candidates[$name]
+    $nonAscii = @($candidates[$name].ToCharArray() | Where-Object { [int]$_ -gt 127 }).Count
+    Write-Host "$name : syntax errors $($errors.Count), non-ASCII characters $nonAscii"
+    $errors | ForEach-Object { Write-Host "    line $($_.Extent.StartLineNumber): $($_.Message)" }
+    $bad += $errors.Count + $nonAscii
+}
+
+Write-Host "`n--- Every command used by the candidates exists ---"
+$asts = foreach ($name in $candidates.Keys) { $t = $null; $e = $null; [System.Management.Automation.Language.Parser]::ParseInput($candidates[$name], [ref]$t, [ref]$e) }
+$defined = @($asts | ForEach-Object { $_.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true) } | ForEach-Object { $_.Name })
+$used = @($asts | ForEach-Object { $_.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true) } | ForEach-Object { $_.GetCommandName() } | Where-Object { $_ } | Sort-Object -Unique)
+$unknown = @($used | Where-Object { $defined -notcontains $_ -and -not (Get-Command $_ -ErrorAction SilentlyContinue) })
+Write-Host "Command names used: $($used.Count); unknown: $($unknown.Count) $($unknown -join ', ')"
+$bad += $unknown.Count
+foreach ($needed in 'Test-InventoryRow', 'Get-UnrecordedFieldCount') {
+    $count = @($defined | Where-Object { $_ -eq $needed }).Count
+    $t = $null; $e = $null
+    $commonAst = [System.Management.Automation.Language.Parser]::ParseInput($common, [ref]$t, [ref]$e)
+    $fn = @($commonAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true) | Where-Object { $_.Name -eq $needed })
+    $where = if ($fn.Count) { "Inventory.Common.ps1 line $($fn[0].Extent.StartLineNumber)" } else { 'NOT in Inventory.Common.ps1' }
+    Write-Host "$needed : defined $count time(s), in $where"
+    if ($count -ne 1 -or $fn.Count -ne 1) { $bad++ }
+}
+$leftover = @([regex]::Matches($newWin + $newCheck, 'Show-FieldTable|Save-FieldTable|New-FieldGrid|FieldTablePath|FieldTableFileName|typeLabels|NextUnreviewed')).Count
+Write-Host "Leftover old references: $leftover"
+$writes = @([regex]::Matches($newCheck, 'Export-Table|Export-Csv|Set-Content|Add-Content|Out-File|WriteAll|Remove-Item|Move-Item|Copy-Item')).Count
+Write-Host "File-writing commands in candidate check script: $writes"
+$removedNames = @([regex]::Matches($removed, '(?m)^function ([\w-]+)') | ForEach-Object { $_.Groups[1].Value })
+Write-Host "Removed from window script: $(($removed -split "`n").Count - 1) lines; functions: $($removedNames -join ', ')"
+$bad += $leftover + $writes
+
+if ($bad -gt 0) { Write-Host "`nVALIDATION FAILED. No candidate files saved."; exit 1 }
+
+New-Item -ItemType Directory -Path $stage | Out-Null
+foreach ($name in $candidates.Keys) { [IO.File]::WriteAllText((Join-Path $stage $name), $candidates[$name], $utf8) }
+[IO.File]::WriteAllText((Join-Path $stage 'README.md'), $readme, $utf8)
+[IO.File]::WriteAllLines((Join-Path $stage 'baseline.txt'), [string[]]$state)
+Write-Host "`n--- Candidate files saved to temporary folder ---"
+$manifest = foreach ($file in Get-ChildItem -LiteralPath $stage -File | Where-Object Name -ne 'baseline.txt') {
+    $original = (Get-FileHash -LiteralPath (Join-Path $tools $file.Name)).Hash
+    $candidate = (Get-FileHash -LiteralPath $file.FullName).Hash
+    $status = if ($original -eq $candidate) { 'unchanged' } else { 'MODIFIED ' }
+    Write-Host "$status  $($candidate.Substring(0,16))  $($file.Name)"
+    "$($file.Name)|$candidate"
+}
+[IO.File]::WriteAllLines((Join-Path $stage 'manifest.txt'), [string[]]$manifest)
+[IO.File]::WriteAllText((Join-Path $PSScriptRoot 'latest_staging.txt'), $stage)
+Write-Host "Staging folder: $stage"

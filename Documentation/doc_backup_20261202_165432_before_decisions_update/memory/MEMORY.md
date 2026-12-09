@@ -1,0 +1,2 @@
+- [Approve before run or modify](approve-before-run-or-modify.md) — explain, wait for explicit approval; classification per image or the owner's sample-wise method only
+- [Phase 1 inventory resume](phase1-inventory-resume.md) — inventory approved 2026-12-02; open decisions and next steps
