@@ -375,7 +375,8 @@ OCR pipeline, or begin large-scale coding until the owner approves.
     confirms a changed decision.
 
 ## Owner decisions added 2026-12-09
--   Commercial (CHP form Y/N boxes): Y checked and N not checked -> `Y`; N checked, both checked or neither -> blank.
+-   Commercial (CHP form Y/N boxes), changed 2026-12-10: only Y checked -> `Y`; N checked, both checked or neither checked -> `N`.
+    Boxes not on the page (other layouts) -> blank.
     The separate "Commercial Vehicle" box is a different field and is not read. (Supersedes the earlier "leave blank" note for this form.)
 -   Hair, Eyes, Make, Model, BodyStyle, Color are written as valid codes of `C:\Citations_new\Valid Code list\Masters.xlsx`
     (Brown -> BRO, 4Door -> 4D). A value that is not in the list and not a known spelling variant is left blank.
@@ -384,3 +385,33 @@ OCR pipeline, or begin large-scale coding until the owner approves.
 -   "Learning Application" (not built yet): learns layouts and positions from images with no OCR; no written-to-code
     mappings; weekly rebuild with the learned layouts. Prototype: `Source_Code\layout_learning\layout_learner.py`.
 -   Speed/hardware analysis: `Documentation\Speed_Hardware_Accuracy_Analysis.docx/.pdf` (recommendations only; nothing bought or installed).
+-   OCR window (2026-12-10): Exit in the left panel; "OCR type": Phasewise OCR (default) with the phase list right after it
+    (Phase 1/2/3), or All Phases OCR (list hidden; all three phases into one CSV). Only Phase 1 is built; the others show
+    "not built yet". Input folder starts empty: no counts until a batch is chosen. Cards: Total batches, Total images.
+-   OCR window layout FINAL (owner, 2026-12-10): current layout plus a batch-wise progress panel (one row per batch: images,
+    progress bar, status Waiting/Reading/Done/Skipped, warnings, time), like option 4 of
+    `Documentation\UI_Design_Options\Citation_OCR_Layout_Options_v2.html`; narrow dark left bar with a label under each
+    icon (New batch, Output folder, Logs folder, Help; Exit at the bottom); logo top right; no centre progress pop-up.
+-   Quality Gap fixes approved (owner, 2026-12-10; analysis of batch 2516SC vs Final output): (1) no OCR line-orientation
+    step (it turned short lines upside down); (2) a speck beside the Race letter is dropped ("B." -> B); (3) a blank field
+    whose caption was found is read again from its own box with specks and table lines removed (`cell_reread.py`;
+    Sex, Hair, Eyes, Height, Weight, Race, BodyStyle, Color, VehicleType); (4) Hair/Eyes/Color: 8 -> B, 0 -> O before the
+    code lookup. Model/Make keying rules (number models, generic PK/TR/UTI/MIN, Masters typos, MERC/FRHT/OUTBACK/CARAVAN)
+    are still waiting for the owner's answers.
+
+## Owner decisions added 2026-12-14
+-   Double-side scans (form on the left, camera pictures on the right): read the LEFT part only. The left part is cut in
+    memory (`image_processing\page_split.py`); no cropped image is ever created or saved (owner: avoid extra OCR time).
+    Light pictures are recognised by long horizontal frame lines. Reference: `C:\Citations_new\Double Side`.
+-   AM/PM: AM box ticked -> `A`, PM box ticked -> `P` (box reading wins over text). Commercial Yes/No boxes are read on
+    layouts without the CHP caption (Y only -> `Y`, otherwise `N`).
+-   Model: when the Body Style box holds a model name that is in the VEHICLEMODEL sheet (Utility -> UTI, Pick up Truck -> PK,
+    Van -> VN, Station Wagon -> STA), it is written as the Model (Body Style stays blank). Coupe/Sedan are body styles, not
+    models. A Model read from the Model box is never replaced.
+-   Accepted spelling variants: Make CHEVROLET -> CHEVY, GENERAL (MOTORS) -> GMC, MITSUBISHI -> MITSU; Hair "Gray or
+    partially gray" -> GRY.
+-   Output file name: `<BatchName>_Phase 1.csv` (owner 2026-12-14; `cfg.CSV_PHASE_SUFFIX`). The `BatchNumber` column stays the
+    plain folder name. QC/Accuracy tools ignore the suffix when matching batches.
+-   Result, exe run of batch 20261207_2506SC (101 images, 18.7 min, 11.1 s/image, 0 failed) vs Final output: every field
+    95-100% (Model 98%, Year 95%, Class 97%, Hair/Date 98%). Still open: Model keying rules for number models, MERC/FRHT/
+    OUTBACK/CARAVAN; Phase 2/3 field lists.

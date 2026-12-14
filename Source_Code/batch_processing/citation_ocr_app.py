@@ -22,20 +22,28 @@ import time_report  # noqa: E402
 
 GREEN, BLUE, INK, MUTED, LINE, BG, WHITE = "#12c28b", "#1769e0", "#1f2328", "#5d6672", "#dfe4ea", "#f3f6fa", "#ffffff"
 OK_BG, OK_FG, WARN_BG, WARN_FG, BAD_FG = "#e0f6ec", "#0a7a54", "#fff1d6", "#9a5f00", "#d0342c"
+NAVY, NAV_SELECTED, NAV_TEXT, NAV_EXIT = "#14324f", "#1f4d78", "#cfe0f2", "#ff9b94"   # left bar
+BATCH_ROWS = 4                     # batch rows visible at once in the Batches panel (more scroll)
 FONT = "Segoe UI"
+MODE_PHASEWISE, MODE_ALL = "Phasewise OCR", "All Phases OCR"
+PHASES = ("Phase 1", "Phase 2", "Phase 3")
+AVAILABLE = ("Phase 1",)          # OCR built so far; Phase 2, Phase 3 and All phases come later
 HELP_TEXT = (
-    "1. The INPUT folder starts as C:\\Citations_new\\Images. Choose either a batch folder that holds the TIFF\n"
+    "1. The INPUT folder starts empty (Browse opens C:\\Citations_new\\Images). Choose either a batch folder of TIFF\n"
     "   images (its name is the batch number), or a folder that holds several batch folders: every batch folder\n"
     "   inside is read, one after the other. The batch header image 00000000.tif is not read; it gets a blank row.\n"
     "   All data is written in capitals.\n"
     "2. The OUTPUT folder starts as C:\\Citations_new\\OCR Output. The CSV is saved inside a folder named with\n"
     "   today's date (created if missing), e.g. C:\\Citations_new\\OCR Output\\2026-12-08\\<BatchName>.csv.\n"
     "   An existing CSV is never overwritten.\n"
-    "3. Press Start and keep the window open. Reading takes roughly 15-30 seconds per image.\n"
-    "4. When it is finished, a time report (one line per batch) is saved next to the CSV files and can be\n"
+    "3. OCR type: Phasewise OCR (the default) reads only the fields of the phase chosen in the list. All Phases\n"
+    "   OCR reads all three phases into one CSV. At the moment only Phase 1 is built.\n"
+    "4. Press Start and keep the window open. Reading takes roughly 10-30 seconds per image.\n"
+    "   Exit (in the left panel) closes the program.\n"
+    "5. When it is finished, a time report (one line per batch) is saved next to the CSV files and can be\n"
     "   downloaded with the 'Download time report' button.\n\n"
     "'Need a look' counts images with a warning, for example the two citation numbers differ or none was read.\n"
-    "Commercial is read from its Y / N check boxes (Y only when Y is checked and N is not). Traffic and NonTraffic are left blank. Date of Violation is 999999 when not found.\n"
+    "Commercial is read from its Y / N check boxes (only Y checked: Y; N checked, both or none checked: N). Traffic and NonTraffic are left blank. Date of Violation is 999999 when not found.\n"
     "Everything stays on this PC. The CSV and the Logs folder contain personal information."
 )
 
@@ -96,10 +104,10 @@ class App:
         self.batch_no, self.batch_count, self.batch_name, self.batch_seen = 0, 1, "", False
         self.batch_sizes, self.report = {}, []
         root.title(f"Prodocs Citation OCR  -  {cfg.COMPANY_NAME}")
-        root.geometry("1060x720")
-        root.minsize(900, 640)
+        root.geometry("1100x820")
+        root.minsize(960, 760)
         root.configure(bg=BG)
-        self.input_var = tk.StringVar(value=first_folder or str(cfg.IMAGES_DIR))
+        self.input_var = tk.StringVar(value=first_folder)   # empty until a batch is chosen: no counts shown before
         self.output_var = tk.StringVar(value=str(cfg.PRODUCTION_CSV_DIR))
         self._styles()
         self._sidebar()
@@ -123,30 +131,33 @@ class App:
         return self.tk.Frame(parent, bg=WHITE, highlightbackground=LINE, highlightthickness=1)
 
     def _sidebar(self):
+        """Narrow dark bar: an icon with its name below it (New batch, Output, Logs, Help; Exit at the bottom)."""
         tk = self.tk
-        side = tk.Frame(self.root, bg=WHITE, width=210, highlightbackground=LINE, highlightthickness=1)
+        side = tk.Frame(self.root, bg=NAVY, width=86)
         side.pack(side="left", fill="y")
         side.pack_propagate(False)
-        try:
-            from PIL import Image, ImageTk
+        tk.Label(side, text="p", font=(FONT, 22, "bold"), bg=NAVY, fg=GREEN).pack(pady=(12, 10))
 
-            logo = Image.open(resource("prodocs_logo.jpg"))
-            logo = logo.resize((182, round(182 * logo.height / logo.width)), Image.LANCZOS)
-            self.logo = ImageTk.PhotoImage(logo)  # kept so it is not garbage collected
-            tk.Label(side, image=self.logo, bg=WHITE).pack(padx=14, pady=(18, 18))
-        except Exception:
-            tk.Label(side, text="prodocs", font=(FONT, 20, "bold"), bg=WHITE, fg=INK).pack(pady=18)
-        items = (("▶  New batch", None, True), ("📄  Open output folder", self.open_output, False),
-                 ("🕘  Open logs folder", lambda: open_folder(cfg.LOG_DIR), False), ("❓  Help", self.show_help, False))
-        for text, command, selected in items:
-            label = tk.Label(side, text=text, font=(FONT, 11, "bold" if selected else "normal"), anchor="w",
-                             bg="#e8f6f1" if selected else WHITE, fg=OK_FG if selected else MUTED,
-                             padx=12, pady=9, cursor="hand2" if command else "arrow")
-            label.pack(fill="x", padx=10, pady=1)
+        def item(icon, name, command, selected=False, colour=NAV_TEXT, bottom=False):
+            back = NAV_SELECTED if selected else NAVY
+            box = tk.Frame(side, bg=back, cursor="hand2" if command else "arrow")
+            box.pack(side="bottom" if bottom else "top", fill="x", padx=6, pady=(2, 12) if bottom else 2)
+            icon_label = tk.Label(box, text=icon, font=("Segoe UI Symbol", 17), bg=back,
+                                  fg=WHITE if selected else colour)
+            icon_label.pack(pady=(7, 0))
+            name_label = tk.Label(box, text=name, font=(FONT, 8, "bold" if selected else "normal"), bg=back,
+                                  fg=WHITE if selected else colour, justify="center")
+            name_label.pack(pady=(0, 7))
             if command:
-                label.bind("<Button-1>", lambda _e, c=command: c())
-        tk.Label(side, text=f"Citation OCR\n{cfg.COMPANY_NAME}\nRuns offline on this PC.", justify="left",
-                 font=(FONT, 8), bg=WHITE, fg=MUTED).pack(side="bottom", anchor="w", padx=14, pady=14)
+                for widget in (box, icon_label, name_label):
+                    widget.bind("<Button-1>", lambda _e: command())
+            return box
+
+        item("▶", "New batch", None, selected=True)
+        item("🗀", "Output\nfolder", self.open_output)
+        item("🕘", "Logs\nfolder", lambda: open_folder(cfg.LOG_DIR))
+        item("?", "Help", self.show_help)
+        item("✕", "Exit", self.close, colour=NAV_EXIT, bottom=True)
 
     def _main(self):
         tk, ttk = self.tk, self.ttk
@@ -155,6 +166,17 @@ class App:
         head = tk.Frame(main, bg=BG)
         head.pack(fill="x")
         tk.Label(head, text="New batch", font=(FONT, 17, "bold"), bg=BG, fg=INK).pack(side="left")
+        try:   # company logo at the top right
+            from PIL import Image, ImageTk
+
+            logo = Image.open(resource("prodocs_logo.jpg"))
+            logo = logo.resize((140, round(140 * logo.height / logo.width)), Image.LANCZOS)
+            self.logo = ImageTk.PhotoImage(logo)  # kept so it is not garbage collected
+            tk.Label(head, image=self.logo, bg=BG).pack(side="right")
+        except Exception:
+            tk.Label(head, text="prodocs", font=(FONT, 16, "bold"), bg=BG, fg=INK).pack(side="right")
+        tk.Label(head, text=f"Citation OCR  ·  {cfg.COMPANY_NAME}  ·  runs offline on this PC", font=(FONT, 9),
+                 bg=BG, fg=MUTED).pack(side="right", padx=14)
 
         paths = tk.Frame(main, bg=BG)
         paths.pack(fill="x", pady=(14, 0))
@@ -176,6 +198,23 @@ class App:
                      anchor="w").pack(anchor="w", padx=12, pady=(0, 10))
         self.input_var.trace_add("write", lambda *_: self.refresh_hints())
         self.output_var.trace_add("write", lambda *_: self.refresh_hints())
+
+        mode = self._card(main)
+        mode.pack(fill="x", pady=(12, 0))
+        tk.Label(mode, text="OCR type", font=(FONT, 10, "bold"), bg=WHITE, fg=INK).pack(side="left", padx=(12, 14),
+                                                                                       pady=8)
+        self.mode_var = tk.StringVar(value=MODE_PHASEWISE)          # default: phase-wise OCR
+        self.phase_var = tk.StringVar(value=PHASES[0])
+        self.mode_buttons = []
+        for value in (MODE_PHASEWISE, MODE_ALL):
+            button = tk.Radiobutton(mode, text=value, variable=self.mode_var, value=value, bg=WHITE,
+                                    activebackground=WHITE, font=(FONT, 10), command=self.mode_changed)
+            button.pack(side="left", padx=(0, 6))
+            self.mode_buttons.append(button)
+        # the phase list sits right after "Phasewise OCR" and is hidden when "All Phases OCR" is chosen
+        self.phase_box = ttk.Combobox(mode, textvariable=self.phase_var, values=PHASES, state="readonly", width=10,
+                                      font=(FONT, 10))
+        self.phase_box.pack(side="left", padx=(0, 18), after=self.mode_buttons[0])
 
         actions = tk.Frame(main, bg=BG)
         actions.pack(fill="x", pady=(12, 0))
@@ -200,9 +239,10 @@ class App:
 
         tiles = tk.Frame(main, bg=BG)
         tiles.pack(fill="x", pady=12)
-        tiles.columnconfigure((0, 1, 2, 3), weight=1, uniform="t")
+        tiles.columnconfigure((0, 1, 2, 3, 4), weight=1, uniform="t")
         self.tile = {}
-        for col, (key, caption, colour) in enumerate((("total", "Images in batch", INK), ("done", "Finished", OK_FG),
+        for col, (key, caption, colour) in enumerate((("batches", "Total batches", INK),
+                                                      ("total", "Total images", INK), ("done", "Finished", OK_FG),
                                                       ("warn", "Need a look (warnings)", WARN_FG),
                                                       ("left", "Time left (estimate)", INK))):
             card = self._card(tiles)
@@ -213,13 +253,14 @@ class App:
             self.tile[key] = value
 
         self._overlay(main)
-        self.status = tk.Label(main, text="Choose the input and output folders, then press Start.", bg=BG, fg=MUTED,
+        self._batch_panel(main)
+        self.status = tk.Label(main, text="", bg=BG, fg=MUTED,
                                font=(FONT, 10), anchor="w", justify="left", wraplength=760)
         self.status.pack(fill="x", pady=(6, 6))
 
         table_card = self._card(main)
         table_card.pack(fill="both", expand=True)
-        self.table = ttk.Treeview(table_card, columns=("image", "status", "citation"), show="headings", height=8)
+        self.table = ttk.Treeview(table_card, columns=("image", "status", "citation"), show="headings", height=5)
         for key, title, width in (("image", "Image", 220), ("status", "Status", 140), ("citation", "Citation number log", 300)):
             self.table.heading(key, text=title, anchor="w")
             self.table.column(key, width=width, anchor="w")
@@ -233,10 +274,95 @@ class App:
 
         self.text = tk.Text(main, height=4, state="disabled", wrap="word", font=("Consolas", 9), bg="#0f1720",
                             fg="#c9d6e2", relief="flat")
-        self.text.pack(fill="x", pady=(8, 0))
+        self.text.pack(fill="x", pady=(8, 0), side="bottom", before=table_card)   # never squeezed out by the list
         self.say("Everything stays on this PC. Images are never changed. The CSV is saved in a folder named with "
                  "today's date.")
         self.refresh_hints()
+
+    # batch-wise progress: one row per batch (name, images, progress bar, status, warnings, time)
+    BATCH_COLUMNS = (("Batch", 26), ("Images", 8), ("Progress", 0), ("Status", 18), ("Warnings", 9), ("Time", 9))
+
+    def _batch_panel(self, main):
+        tk, ttk = self.tk, self.ttk
+        card = self._card(main)
+        card.pack(fill="x", pady=(0, 2))
+        head = tk.Frame(card, bg=WHITE)
+        head.pack(fill="x", padx=(10, 26), pady=(6, 2))
+        self._batch_grid(head)
+        for col, (title, _) in enumerate(self.BATCH_COLUMNS):
+            tk.Label(head, text=title, font=(FONT, 9, "bold"), bg=WHITE, fg=MUTED, anchor="w").grid(
+                row=0, column=col, sticky="we", padx=4)
+        tk.Frame(card, bg=LINE, height=1).pack(fill="x")
+        body = tk.Frame(card, bg=WHITE)
+        body.pack(fill="x")
+        self.batch_canvas = tk.Canvas(body, bg=WHITE, highlightthickness=0, height=BATCH_ROWS * 27 + 4)
+        scroll = ttk.Scrollbar(body, orient="vertical", command=self.batch_canvas.yview)
+        self.batch_canvas.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        self.batch_canvas.pack(side="left", fill="x", expand=True)
+        self.batch_inner = tk.Frame(self.batch_canvas, bg=WHITE)
+        window = self.batch_canvas.create_window(0, 0, window=self.batch_inner, anchor="nw")
+        self.batch_canvas.bind("<Configure>", lambda e: self.batch_canvas.itemconfigure(window, width=e.width))
+        self.batch_inner.bind("<Configure>", lambda _e: self.batch_canvas.configure(
+            scrollregion=self.batch_canvas.bbox("all")))
+        self.batch_canvas.bind("<MouseWheel>", lambda e: self.batch_canvas.yview_scroll(-e.delta // 120, "units"))
+        self.batch_rows = {}
+        self.fill_batches([])
+
+    def _batch_grid(self, frame):
+        for col, (_, width) in enumerate(self.BATCH_COLUMNS):
+            frame.columnconfigure(col, weight=1 if width == 0 else 0, minsize=width * 7)
+
+    def fill_batches(self, batches):
+        """One row per batch folder, all 'Waiting' (shown as soon as the input folder is chosen)."""
+        tk, ttk = self.tk, self.ttk
+        for child in self.batch_inner.winfo_children():
+            child.destroy()
+        self.batch_rows = {}
+        if not batches:
+            tk.Label(self.batch_inner, text="The batches appear here when the input folder is chosen.",
+                     font=(FONT, 9), bg=WHITE, fg=MUTED).pack(anchor="w", padx=14, pady=6)
+            return
+        for batch in batches:
+            row = tk.Frame(self.batch_inner, bg=WHITE)
+            row.pack(fill="x", padx=(10, 2))
+            self._batch_grid(row)
+            images = len(run_batch.list_tiffs(batch))
+            cells = {}
+            for col, key in enumerate(("name", "images", "bar", "status", "warn", "time")):
+                if key == "bar":
+                    cells[key] = ttk.Progressbar(row, style="Blue.Horizontal.TProgressbar", mode="determinate",
+                                                 maximum=max(images, 1), value=0)
+                    cells[key].grid(row=0, column=col, sticky="we", padx=4, pady=5)
+                    continue
+                text = {"name": batch.name, "images": str(images), "status": "Waiting", "warn": "–",
+                        "time": "–"}[key]
+                cells[key] = tk.Label(row, text=text, font=(FONT, 9), bg=WHITE, anchor="w",
+                                      fg=MUTED if key == "status" else INK)
+                cells[key].grid(row=0, column=col, sticky="we", padx=4)
+            for widget in (row, *cells.values()):
+                widget.bind("<MouseWheel>", lambda e: self.batch_canvas.yview_scroll(-e.delta // 120, "units"))
+            self.batch_rows[batch.name] = {"cells": cells, "images": images, "warn": 0, "started": None}
+
+    def set_batch(self, name, status=None, colour=None, done=None, warn=None, time_text=None):
+        row = self.batch_rows.get(name)
+        if not row:
+            return
+        cells = row["cells"]
+        if status is not None:
+            cells["status"].configure(text=status, fg=colour or INK)
+        if done is not None:
+            cells["bar"].configure(value=done)
+        if warn is not None:
+            cells["warn"].configure(text=str(warn), fg=WARN_FG if warn else INK)
+        if time_text is not None:
+            cells["time"].configure(text=time_text)
+
+    def show_batch(self, name):
+        """Scroll so that the batch being read is visible."""
+        names = list(self.batch_rows)
+        if name in names and len(names) > BATCH_ROWS:
+            self.batch_canvas.yview_moveto(max(0, names.index(name) - 1) / len(names))
 
     def _overlay(self, main):
         """The progress panel shown in the middle of the window while a batch is being read."""
@@ -278,9 +404,8 @@ class App:
             return
         for row in self.table.get_children():
             self.table.delete(row)
-        for key in ("done", "warn", "left"):
+        for key in ("batches", "total", "done", "warn", "left"):
             self.tile[key].configure(text="–")
-        self.tile["total"].configure(text="–")
         self.report, self.report_saved = [], None
         self.report_button.configure(state="disabled")
         self.start_button.configure(state="normal")
@@ -288,7 +413,7 @@ class App:
         self.text.configure(state="normal")
         self.text.delete("1.0", "end")
         self.text.configure(state="disabled")
-        self.status.configure(text="Choose the input and output folders, then press Start.", fg=MUTED)
+        self.status.configure(text="", fg=MUTED)
         self.say("Everything stays on this PC. Images are never changed. The CSV is saved in a folder named with "
                  "today's date.")
         self.refresh_hints()
@@ -316,16 +441,20 @@ class App:
             self.input_hint.set(f"{count} TIFF images found")
         else:
             self.input_hint.set(f"{len(batches)} batch folders found ({count} TIFF images). They are read one by one.")
-        if batches and not self.running:
-            self.tile["total"].configure(text=str(count))
+        if not self.running:   # counts appear only once a batch folder is chosen
+            self.fill_batches(batches)
+            self.tile["batches"].configure(text=str(len(batches)) if batches else "–")
+            self.tile["total"].configure(text=str(count) if batches else "–")
         name = batches[0].name if len(batches) == 1 else "<BatchName>"
         self.output_hint.set(f"Saved as: {self.output_var.get().strip()}\\{datetime.now().strftime(cfg.DATE_FOLDER_FORMAT)}"
-                             f"\\{name}.csv")
+                             f"\\{name}{cfg.CSV_PHASE_SUFFIX}.csv")
 
     def pick_input(self):
         from tkinter import filedialog
 
-        folder = filedialog.askdirectory(parent=self.root, title="Choose the input folder (TIFF images)")
+        start = self.input_var.get().strip() or str(cfg.IMAGES_DIR)
+        folder = filedialog.askdirectory(parent=self.root, title="Choose the input folder (TIFF images)",
+                                         initialdir=start if Path(start).is_dir() else None)
         if folder:
             self.input_var.set(os.path.normpath(folder))
 
@@ -345,6 +474,26 @@ class App:
         from tkinter import messagebox
 
         messagebox.showinfo("Help - Prodocs Citation OCR", HELP_TEXT, parent=self.root)
+
+    def mode_changed(self):
+        """The phase list is shown (right after "Phasewise OCR") only for phase-wise OCR; hidden for all phases."""
+        if self.mode_var.get() == MODE_PHASEWISE:
+            self.phase_box.pack(side="left", padx=(0, 18), after=self.mode_buttons[0])
+            self.phase_box.configure(state="disabled" if self.running else "readonly")
+        else:
+            self.phase_box.pack_forget()
+
+    def phase_box_shown(self):
+        return bool(self.phase_box.winfo_manager())
+
+    def chosen_ocr(self):
+        """What Start runs: "Phase 1", "Phase 2", "Phase 3" or "All phases"."""
+        return self.phase_var.get() if self.mode_var.get() == MODE_PHASEWISE else "All phases"
+
+    def lock_choice(self, locked):
+        for button in self.mode_buttons:
+            button.configure(state="disabled" if locked else "normal")
+        self.phase_box.configure(state="disabled" if locked else "readonly")
 
     def close(self):
         from tkinter import messagebox
@@ -378,6 +527,11 @@ class App:
 
     def on_progress(self, done, total, name, status, citation, warnings):
         look = status != "ok" or bool(warnings)
+        row = self.batch_rows.get(self.batch_name)
+        if row:
+            row["warn"] += look
+            self.set_batch(self.batch_name, f"Reading {done} of {total}", BLUE, done=done, warn=row["warn"],
+                           time_text=minutes_text(time.time() - (row["started"] or time.time())))
         tag, label = ("bad", "Failed") if status != "ok" else ("warn", "Done – check") if warnings else ("ok", "Done")
         shown = f"{self.batch_name} / {name}" if self.batch_count > 1 else name
         self.table.insert("", "end", values=(shown, label, citation or "–"), tags=(tag,))
@@ -402,9 +556,18 @@ class App:
             self.batch_no, self.batch_count, self.batch_name, self.batch_seen = number, count, name, False
             self.batch_total = self.batch_sizes.get(name, 0)
             self.overlay_batch.configure(text=f"Batch {number} of {count}:  {name}")
+            if name in self.batch_rows:
+                self.batch_rows[name]["started"] = time.time()
+            self.set_batch(name, "Loading…" if number == 1 else "Starting…", BLUE, warn=0)
+            self.show_batch(name)
         elif self.batch_seen:
             self.offset += self.batch_total
-        else:   # nothing was read (for example its CSV already exists): do not count its images
+            row = self.batch_rows.get(name, {})
+            self.set_batch(name, "Done – check" if row.get("warn") else "Done", WARN_FG if row.get("warn") else OK_FG,
+                           done=row.get("images", 0),
+                           time_text=minutes_text(time.time() - (row.get("started") or time.time())))
+        else:
+            self.set_batch(name, "Skipped (CSV exists)", MUTED)   # nothing was read (for example its CSV already exists): do not count its images
             self.grand_total = max(0, self.grand_total - self.batch_sizes.get(name, 0))
 
     def on_report(self, rows, saved):
@@ -412,6 +575,9 @@ class App:
         self.report_saved = saved
         self.report_button.configure(state="normal" if rows else "disabled")
         for r in time_report.report_rows(rows):
+            status = str(r["Status"])
+            if status == "Done with problems" or status == "Not read":
+                self.set_batch(r["Batch"], status, BAD_FG)
             self.say(f"{r['Batch']}: {r['Images']} images, {r['Minutes']} min  ({r['Status']})")
         for label, value in time_report.summary_lines(rows):
             self.say(f"{label}: {value}")
@@ -447,6 +613,7 @@ class App:
         self.running = False
         self.exit_code = code
         self.start_button.configure(state="normal")
+        self.lock_choice(False)
         self.hide_overlay()
         self.tile["left"].configure(text="0 min" if code == 0 else "–")
         if code == 0:
@@ -464,6 +631,11 @@ class App:
         from tkinter import messagebox
 
         if self.running:
+            return
+        chosen = self.chosen_ocr()
+        if chosen not in AVAILABLE:
+            messagebox.showinfo("Not available yet", f"{chosen} OCR is not built yet. At the moment only Phase 1 OCR "
+                                                     "is available: choose Phasewise OCR and Phase 1.", parent=self.root)
             return
         out_dir = self.output_var.get().strip()
         if not self.input_var.get().strip() or not Path(self.input_var.get().strip()).is_dir():
@@ -484,11 +656,13 @@ class App:
         self.report, self.report_saved = [], None
         self.use_handwriting = bool(self.handwriting_var.get())
         self.start_button.configure(state="disabled")
+        self.lock_choice(True)
         self.report_button.configure(state="disabled")
         for row in self.table.get_children():
             self.table.delete(row)
-        self.show_overlay(total)
-        for key, text in (("total", str(total)), ("done", "0"), ("warn", "0"), ("left", "–")):
+        self.fill_batches(batches)
+        for key, text in (("batches", str(len(batches))), ("total", str(total)), ("done", "0"), ("warn", "0"),
+                          ("left", "–")):
             self.tile[key].configure(text=text)
         self.status.configure(text="Loading the OCR models (the first image takes longer)…", fg=MUTED)
         self.say(f"{len(batches)} batch(es), {total} images. Batches are read one by one.")
@@ -518,6 +692,11 @@ class App:
         self.messages.put(("done", code))
 
 
+def minutes_text(seconds):
+    """Elapsed time for the batch rows: '45 s' under a minute, else '3.4 min'."""
+    return f"{int(seconds)} s" if seconds < 60 else f"{seconds / 60:.1f} min"
+
+
 def main():
     import tkinter as tk
 
@@ -529,6 +708,8 @@ def main():
 
 
 if __name__ == "__main__":
+    import multiprocessing
+    multiprocessing.freeze_support()   # a parallel worker started from the exe must not open another window
     try:
         sys.exit(main())
     except Exception:

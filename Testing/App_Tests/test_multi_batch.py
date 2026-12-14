@@ -77,15 +77,15 @@ def test_batches_run_one_after_another_and_report(tmp_path, monkeypatch):
     out = tmp_path / "out"
     dated = rb.dated_folder(out)
     dated.mkdir(parents=True)
-    (dated / "2.csv").write_text("existing")                    # batch 2 already has a CSV: skipped, not overwritten
+    (dated / "2_Phase 1.csv").write_text("existing")                    # batch 2 already has a CSV: skipped, not overwritten
     events, seen = [], []
     code, report = rb.execute_all(rb.find_batches(root), out, progress=lambda *a: seen.append(a[2]),
                                   batch_event=lambda *a: events.append(a))
     assert [e[0] for e in events] == ["start", "end", "start", "end"] and events[0][3] == "1"
     assert seen == ["00000000.tif", "A_1.TIF"] and code == 2
-    assert (dated / "2.csv").read_text() == "existing"
+    assert (dated / "2_Phase 1.csv").read_text() == "existing"
     assert [r["status"] for r in report] == ["Done", "Not read (a CSV with this name already exists)"]
-    assert (dated / "1.csv").is_file()
+    assert (dated / "1_Phase 1.csv").is_file()
 
 
 def test_time_report_file(tmp_path):

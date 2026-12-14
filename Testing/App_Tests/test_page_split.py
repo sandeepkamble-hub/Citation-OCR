@@ -50,6 +50,42 @@ def test_blank_or_text_only_right_side_is_not_a_picture():
     assert ps.find_left_part(page())[0] is None   # an empty page
 
 
+def light_picture(g, top, bottom, x0=530, x1=960):
+    """A light picture: only its frame (four thin edges) and a few marks inside, no dark blocks."""
+    g[top:top + 6, x0:x1] = 0
+    g[bottom:bottom + 6, x0:x1] = 0
+    g[top:bottom, x0:x0 + 6] = 0
+    g[top:bottom, x1:x1 + 6] = 0
+    g[top + 40:top + 80, x0 + 60:x0 + 300] = 0     # a few marks inside
+
+
+def test_light_pictures_with_frames_are_also_a_two_part_page():
+    g = page()
+    form_on_left(g)
+    light_picture(g, 150, 600)
+    light_picture(g, 700, 1250)
+    limit, info = ps.find_left_part(g)
+    assert limit is not None and 470 <= limit <= 490 and info["frames"] >= 4
+
+
+def test_one_light_picture_or_a_stray_line_is_not_enough():
+    g = page()
+    form_on_left(g)
+    g[300:306, 530:960] = 0                       # one long line on the right (a rule under a heading)
+    g[800:806, 530:960] = 0
+    assert ps.find_left_part(g)[0] is None
+
+
+def test_narrow_gap_with_a_stray_line_is_still_found():
+    g = page(2000, 1400)
+    text_block(g, 40, 900)
+    g[100:1300, 930:932] = 0                      # the form's own border line
+    g[250:1300, 1050:1960] = 30                   # photo; the clear gap is only x=932..1050 (5.9% wide)
+    g[:, 990:992] = 0                             # a stray vertical speck line splits the gap in two narrower ones
+    limit, _ = ps.find_left_part(g)
+    assert limit is not None
+
+
 def lines(*texts):
     return [extractor.Line(t, [[10, 100 + 40 * i], [400, 100 + 40 * i], [400, 130 + 40 * i], [10, 130 + 40 * i]], 0.99)
             for i, t in enumerate(texts)]

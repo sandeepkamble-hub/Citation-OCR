@@ -53,14 +53,43 @@ def blank_row(batch, image):
 
 
 def commercial_result(path, lines):
-    """Commercial from the Y / N check boxes: Y only when Y is checked and N is not (owner rule, 2026-12-09)."""
+    """Commercial from the Y / N check boxes: Y when only Y is checked, else N; blank when the boxes are not found (owner rule, 2026-12-10)."""
     import checkbox
     import engine
     try:
-        value, detail = checkbox.read_commercial(engine.load_gray(path)[:, :, 0], lines)
+        value, detail = checkbox.read_commercial(engine.gray_of(path)[:, :, 0], lines)
     except Exception as error:   # a failed box reading never stops the image: Commercial stays blank
         return extractor.Result("", f"checkbox_error:{type(error).__name__}")
     return extractor.Result(value, "" if detail else "checkbox_layout_not_found", [], bool(detail), [dict(detail)])
+
+
+def ampm_result(path, lines, current):
+    """AM / PM from the two check boxes: A when only AM is ticked, P when only PM is (2026-12-14). A clear box reading wins
+    over the text (a stray "P" is often read from other text); when the boxes give nothing the text result is kept."""
+    import checkbox
+    import engine
+    try:
+        value, detail = checkbox.read_ampm(engine.gray_of(path)[:, :, 0], lines)
+    except Exception:   # never stops the image
+        return current
+    return extractor.Result(value, "", [], True, [dict(detail)]) if value else current
+
+
+def reread_blank_boxes(read_tiff, path, results, lines, page, min_score, record):
+    """Blank fields whose caption was found: read their box again without specks (cell_reread). Only with the real
+    engine (a reader that can recognize a cut-out image); a failure here never stops the image."""
+    recognize = getattr(getattr(read_tiff, "__self__", None), "recognize", None)
+    if recognize is None:
+        return
+    import cell_reread
+    import engine
+    try:
+        done = cell_reread.fill_blanks(results, lines, page, engine.gray_of(path)[:, :, 0], recognize, min_score)
+    except Exception as error:   # the message may contain data, so only the type is kept
+        record["warnings"].append(f"cell_reread_error:{type(error).__name__}")
+        return
+    if done:
+        record["cell_reread"] = done   # field: text read the second time; internal only
 
 
 def process_image(read_tiff, path, batch, min_score=extractor.MIN_SCORE, hand=None):
@@ -86,13 +115,15 @@ def process_image(read_tiff, path, batch, min_score=extractor.MIN_SCORE, hand=No
         results, _ = extractor.extract(inside, page, min_score)            # the 20 fields: only inside the section
         citation, code = extractor.extract(lines, page, min_score)         # the citation number: the whole page
         results["CitationNo"] = citation["CitationNo"]
-        results["Commercial"] = commercial_result(path, lines)   # the Y / N check boxes (CHP 215 layout)
+        results["Commercial"] = commercial_result(path, lines)   # the Y / N check boxes (CHP 215 and Montebello layouts)
+        results["AMPM"] = ampm_result(path, lines, results["AMPM"])   # the AM / PM check boxes, when the text gave nothing
         if hand is not None:   # handwritten forms: read the filled-in boxes with the local handwriting model
             import handwriting_step
             handwriting_step.apply(path, results, info, hand, record)
         changes = code_lists.apply(results)   # Hair, Eyes, Make, Model, BodyStyle, Color: valid codes of the master list
         if changes:
             record["code_conversion"] = changes   # [written value, code]; internal only
+        reread_blank_boxes(read_tiff, path, results, inside, page, min_score, record)
         record["citation_log"] = code
         if code in ("mismatch_used_top", "extraction_failed"):
             record["warnings"].append(f"citation:{code}")
@@ -109,8 +140,23 @@ def process_image(read_tiff, path, batch, min_score=extractor.MIN_SCORE, hand=No
     return row, record
 
 
+_worker_engine = None
+
+
+def _worker_init():
+    """Runs once in each worker process: its own OCR engine, one CPU thread."""
+    global _worker_engine
+    import engine
+    _worker_engine = engine.OcrEngine(threads=1)
+
+
+def _worker_process(job):
+    path, batch, min_score = job
+    return process_image(_worker_engine.read_tiff, path, batch, min_score)
+
+
 def run_batch(batch_dir, read_tiff, csv_dir, internal_dir, log_path, min_score=extractor.MIN_SCORE, limit=0,
-              progress=None, hand=None):
+              progress=None, hand=None, workers=1):
     batch_dir = Path(batch_dir)
     batch = batch_dir.name
     names = list_tiffs(batch_dir)[: limit or None]
@@ -120,9 +166,19 @@ def run_batch(batch_dir, read_tiff, csv_dir, internal_dir, log_path, min_score=e
     rows, failures, need_look, start = [], 0, 0, time.perf_counter()
     log = open(log_path, "x", encoding="utf-8")
     try:
+        pool = None
+        if workers > 1 and hand is None:   # several images at the same time, each worker with its own engine
+            from concurrent.futures import ProcessPoolExecutor
+            pool = ProcessPoolExecutor(max_workers=workers, initializer=_worker_init)
+            results = pool.map(_worker_process, [(batch_dir / name, batch, min_score) for name in names])
         for n, name in enumerate(names, 1):
             t0 = time.perf_counter()
-            row, record = process_image(read_tiff, batch_dir / name, batch, min_score, hand)
+            if pool is not None:
+                row, record = next(results)   # in file order, whichever worker finished it
+            else:
+                if n < len(names):
+                    _prefetch(batch_dir / names[n])   # load the next image while this one is read
+                row, record = process_image(read_tiff, batch_dir / name, batch, min_score, hand)
             rows.append(row)
             failures += record["status"] != "ok"
             need_look += record["status"] != "ok" or bool(record["warnings"])
@@ -137,7 +193,9 @@ def run_batch(batch_dir, read_tiff, csv_dir, internal_dir, log_path, min_score=e
                 progress(n, len(names), name, record["status"], record["citation_log"], list(record["warnings"]))
     finally:
         log.close()
-    csv_path = Path(csv_dir) / f"{batch}.csv"
+        if pool is not None:
+            pool.shutdown(wait=True, cancel_futures=True)
+    csv_path = Path(csv_dir) / csv_file_name(batch)
     csv_writer.write_batch_csv(csv_path, rows)
     hashes_after = {n: _hash(batch_dir / n) for n in names}
     problems = checks.check_batch(csv_path, names, hashes_before, hashes_after)
@@ -145,9 +203,23 @@ def run_batch(batch_dir, read_tiff, csv_dir, internal_dir, log_path, min_score=e
             "seconds": round(time.perf_counter() - start, 1)}
 
 
+def _prefetch(path):
+    """Start loading the next image in the background (never an error: the normal read will report any problem)."""
+    try:
+        import engine
+        engine.prefetch(path)
+    except Exception:
+        pass
+
+
 def _hash(path):
     import engine
     return engine.sha256_of(path)
+
+
+def csv_file_name(batch):
+    """<BatchName>_Phase 1.csv (the BatchNumber column still holds the plain batch folder name)."""
+    return f"{batch}{cfg.CSV_PHASE_SUFFIX}.csv"
 
 
 def dated_folder(root, when=None):
@@ -167,7 +239,7 @@ def make_reader(enabled):
     return reader
 
 
-def execute_batch(batch_dir, production, limit=0, csv_dir=None, progress=None, engine_obj=None, hand=None):
+def execute_batch(batch_dir, production, limit=0, csv_dir=None, progress=None, engine_obj=None, hand=None, workers=1):
     """Run OCR on one batch folder and write its CSV. Returns (exit code, summary or None); 0 = all checks passed.
     The summary has the batch name, image count, start / end time and seconds, for the time report."""
     import engine
@@ -176,15 +248,15 @@ def execute_batch(batch_dir, production, limit=0, csv_dir=None, progress=None, e
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     if production or csv_dir:
         csv_dir, base = dated_folder(csv_dir or cfg.PRODUCTION_CSV_DIR), cfg.LOG_DIR / f"{batch}_{stamp}"
-        if (csv_dir / f"{batch}.csv").exists():  # stop before the long OCR run, not after
-            print(f"STOPPED: {batch}.csv already exists in {csv_dir}. It is never overwritten; move or rename it first.")
+        if (csv_dir / csv_file_name(batch)).exists():  # stop before the long OCR run, not after
+            print(f"STOPPED: {csv_file_name(batch)} already exists in {csv_dir}. It is never overwritten; move or rename it first.")
             return 2, None
     else:
         csv_dir = base = cfg.TEST_OUTPUT_DIR / f"run_{stamp}"
     if not list_tiffs(batch_dir):
         print("STOPPED: no TIFF files found in that folder.")
         return 2, None
-    if engine_obj is None:
+    if engine_obj is None and workers <= 1:
         try:
             engine_obj = engine.OcrEngine()
         except engine.EngineError as error:
@@ -193,8 +265,8 @@ def execute_batch(batch_dir, production, limit=0, csv_dir=None, progress=None, e
     base.mkdir(parents=True, exist_ok=True)
     csv_dir.mkdir(parents=True, exist_ok=True)
     started = datetime.now()
-    summary = run_batch(batch_dir, engine_obj.read_tiff, csv_dir, base / "internal", base / "log.txt", limit=limit,
-                         progress=progress, hand=hand)
+    summary = run_batch(batch_dir, engine_obj.read_tiff if engine_obj else None, csv_dir, base / "internal",
+                        base / "log.txt", limit=limit, progress=progress, hand=hand, workers=workers)
     summary.update(batch=batch, started=started, ended=datetime.now())
     print(f"Done: {summary['images']} images, {summary['failures']} failed, {summary['seconds']}s. "
           f"CSV: {summary['csv']}")
@@ -202,26 +274,31 @@ def execute_batch(batch_dir, production, limit=0, csv_dir=None, progress=None, e
     return (1 if summary["problems"] else 0), summary
 
 
-def execute(batch_dir, production, limit=0, csv_dir=None, progress=None, handwriting=False):
+def execute(batch_dir, production, limit=0, csv_dir=None, progress=None, handwriting=False, workers=1):
     """One batch folder, exit code only (kept for the command line and the older tests)."""
     hand = make_reader(handwriting)
     if handwriting and hand is None:
         return 2
-    return execute_batch(batch_dir, production, limit, csv_dir, progress, hand=hand)[0]
+    return execute_batch(batch_dir, production, limit, csv_dir, progress, hand=hand, workers=workers)[0]
 
 
-def execute_all(batches, csv_dir, progress=None, batch_event=None, handwriting=False):
+def execute_all(batches, csv_dir, progress=None, batch_event=None, handwriting=False, workers=None):
     """Read several batch folders ONE BY ONE (the first is finished before the second starts). The OCR models are
     loaded once. A batch whose CSV already exists is skipped (never overwritten) and the others go on.
     Returns (worst exit code, report rows). batch_event(kind, number, count, batch_name) is called with kind
     'start' or 'end'."""
     import engine
-    try:
-        engine_obj = engine.OcrEngine()
-    except engine.EngineError as error:
-        print(f"STOPPED: {error}")
-        return 2, []
+    workers = cfg.default_workers() if workers is None else workers
     hand = make_reader(handwriting)
+    if hand is not None:
+        workers = 1   # the handwriting step runs in this process only
+    engine_obj = None
+    if workers <= 1:
+        try:
+            engine_obj = engine.OcrEngine()
+        except engine.EngineError as error:
+            print(f"STOPPED: {error}")
+            return 2, []
     if handwriting and hand is None:
         return 2, []
     worst, report = 0, []
@@ -230,7 +307,8 @@ def execute_all(batches, csv_dir, progress=None, batch_event=None, handwriting=F
         if batch_event:
             batch_event("start", number, len(batches), batch_dir.name)
         print(f"Batch {number} of {len(batches)}: {batch_dir.name}")
-        code, summary = execute_batch(batch_dir, True, csv_dir=csv_dir, progress=progress, engine_obj=engine_obj, hand=hand)
+        code, summary = execute_batch(batch_dir, True, csv_dir=csv_dir, progress=progress, engine_obj=engine_obj, hand=hand,
+                                      workers=workers)
         if summary:
             summary["status"] = "Done" if code == 0 else "Done with problems"
         else:
@@ -254,6 +332,7 @@ def main(argv=None):
     parser.add_argument("--handwriting", action="store_true",
                         help="handwritten forms: also read the filled-in boxes with the local handwriting model")
     parser.add_argument("--limit", type=int, default=0, help="process only the first N images (trial runs)")
+    parser.add_argument("--workers", type=int, default=1, help="images read at the same time (default 1)")
     args = parser.parse_args(argv)
     batch_dir = Path(args.batch)
     if not batch_dir.is_dir():
@@ -268,8 +347,10 @@ def main(argv=None):
         return 0
     if args.limit:
         print("--limit is for trial runs: the CSV will have fewer rows than the batch.")
-    return execute(batch_dir, args.production, args.limit, handwriting=args.handwriting)
+    return execute(batch_dir, args.production, args.limit, handwriting=args.handwriting, workers=args.workers)
 
 
 if __name__ == "__main__":
+    import multiprocessing
+    multiprocessing.freeze_support()
     sys.exit(main())

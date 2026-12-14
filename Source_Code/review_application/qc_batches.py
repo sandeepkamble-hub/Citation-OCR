@@ -11,6 +11,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
+import app_config as cfg
 import qc_core as qc
 
 DATE_FOLDER = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -18,6 +19,12 @@ DATE_FOLDER = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 def natural_key(name):
     return [int(p) if p.isdigit() else p.lower() for p in re.split(r"(\d+)", name)]
+
+
+def _plain_batch(stem):
+    """20261207_2506SC_Phase 1 -> 20261207_2506SC (the OCR CSV name carries the phase, the batch name does not)."""
+    suffix = cfg.CSV_PHASE_SUFFIX
+    return stem[:-len(suffix)] if stem.lower().endswith(suffix.lower()) else stem
 
 
 def find_ocr_csvs(ocr_root):
@@ -32,7 +39,7 @@ def find_ocr_csvs(ocr_root):
         try:
             for csv_path in folder.glob("*.csv"):
                 if not csv_path.stem.endswith(("_QC_Over", "_Time_Report")) and "OCR_Time_Report" not in csv_path.stem:
-                    found[csv_path.stem] = (folder.name, csv_path)   # a newer folder replaces an older one
+                    found[_plain_batch(csv_path.stem)] = (folder.name, csv_path)   # a newer folder replaces an older one
         except OSError:
             continue
     return found

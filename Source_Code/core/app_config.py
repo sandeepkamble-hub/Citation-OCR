@@ -26,6 +26,7 @@ COLUMNS = (
     "Class", "Commercial", "Traffic", "NonTraffic",
 )
 NO_DATE = "999999"
+CSV_PHASE_SUFFIX = "_Phase 1"   # owner 2026-12-14: a finished Phase 1 batch is saved as <BatchName>_Phase 1.csv
 DATE_FOLDER_FORMAT = "%Y-%m-%d"   # the CSV is saved in <output folder>\<this date>\<BatchName>.csv
 DOCUMENT_TYPE_DEFAULT = "unclassified"   # internal records only; never a CSV column
 
@@ -40,3 +41,11 @@ MODELS = {  # role: (file name, SHA-256)
     "Cls": ("ch_ppocr_mobile_v2.0_cls_mobile.onnx", "e47acedf663230f8863ff1ab0e64dd2d82b838fceb5957146dab185a89d6215c"),
     "Rec": ("PP-OCRv6_rec_small.onnx", "6f327246b50388f3c176ae304bd95767ea6dc0c9ae92153ef8cbe210b3c14884"),
 }
+
+
+def default_workers():
+    """Images read at the same time. A 2-core / 4-thread PC gains only about 1.2x from two workers (measured
+    2026-12-09), so it keeps 1; a bigger CPU uses about half of its threads, at most 8."""
+    import os
+    threads = os.cpu_count() or 1
+    return 1 if threads <= 4 else min(8, threads // 2)

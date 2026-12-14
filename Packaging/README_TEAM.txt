@@ -30,8 +30,8 @@ Notes
 - Troubleshooting details are saved in the Logs folder next to the Output folder ("Open logs folder" in the window).
   If the program crashes, see crash_log.txt in the program folder.
 - The CSV and the Logs folder contain personal information. Keep them on company PCs only.
-- Commercial is read from its Y / N check boxes on the CHP form: Y only when Y is checked and N is not (N checked, both
-  checked or none checked: blank). Traffic and NonTraffic are left blank. Date of Violation is 999999 when not found.
+- Commercial is read from its Y / N check boxes on the CHP form: only Y checked -> Y; N checked, both checked or
+  none checked -> N (blank only when the form has no such boxes). Traffic and NonTraffic are left blank. Date of Violation is 999999 when not found.
 - Hair, Eyes, Make, Model, Body Style and Color are written as the valid codes of C:\Citations_new\Valid Code list\Masters.xlsx
   (Brown = BRO, 4 Door = 4D). A value that is not in the list and is not a known spelling variant is left blank.
 - Pages with the form on the left and pictures on the right: only the left part is read.

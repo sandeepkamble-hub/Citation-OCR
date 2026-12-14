@@ -66,7 +66,7 @@ def commercial_page(y_checked, n_checked, shift=0):
 
 
 def test_commercial_rule():
-    for y, n, expected in ((True, False, "Y"), (False, True, ""), (True, True, ""), (False, False, "")):
+    for y, n, expected in ((True, False, "Y"), (False, True, "N"), (True, True, "N"), (False, False, "N")):
         gray, lines = commercial_page(y, n)
         value, detail = checkbox.read_commercial(gray, lines)
         assert value == expected and detail, (y, n)

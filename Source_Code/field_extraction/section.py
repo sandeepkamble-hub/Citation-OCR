@@ -7,6 +7,7 @@ bottom of the page and a warning is recorded. The citation number is NOT limited
 """
 import re
 from difflib import SequenceMatcher
+from functools import lru_cache
 
 START_NOTICE = "NOTICETO"
 START_DATE = "DATEOFVIOLATION"
@@ -21,6 +22,7 @@ def letters(text):
     return re.sub(r"[^A-Z]", "", text.upper())
 
 
+@lru_cache(maxsize=50000)   # the same line is asked about again and again while the page is read in steps
 def similarity(text, target):
     """0..1: how well the printed target appears inside the text (small OCR slips allowed)."""
     t = letters(text)

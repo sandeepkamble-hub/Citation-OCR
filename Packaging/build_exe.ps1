@@ -10,10 +10,10 @@ New-Item -ItemType Directory -Force $out, $work | Out-Null
 & $py -B -m PyInstaller --noconfirm --clean --onedir --windowed --name Citation_OCR `
   --distpath $out --workpath "$work\work" --specpath $work `
   --paths "$src\core" --paths "$src\ocr_engine" --paths "$src\field_extraction" --paths "$src\validation" `
-  --paths "$src\batch_processing" --paths "$root\Testing\Evaluation\Phase1b\src" `
+  --paths "$src\batch_processing" --paths "$src\image_processing" --paths "$root\Testing\Evaluation\Phase1b\src" `
   --hidden-import app_config --hidden-import engine --hidden-import run_batch --hidden-import csv_writer `
   --hidden-import checks --hidden-import section --hidden-import extractor --hidden-import captions --hidden-import normalization `
-  --hidden-import page_split --hidden-import chp_layout --hidden-import checkbox --hidden-import code_lists --hidden-import openpyxl --hidden-import field_scoring --hidden-import PIL.ImageTk `
+  --hidden-import line_budget --hidden-import page_split --hidden-import chp_layout --hidden-import checkbox --hidden-import code_lists --hidden-import cell_reread --hidden-import openpyxl --hidden-import field_scoring --hidden-import PIL.ImageTk `
   --add-data "$src\batch_processing\assets;assets" --add-data "$src\core\valid_codes.json;." `
   --exclude-module torch --exclude-module transformers --exclude-module sentencepiece `
   --collect-all rapidocr --copy-metadata rapidocr --copy-metadata onnxruntime `

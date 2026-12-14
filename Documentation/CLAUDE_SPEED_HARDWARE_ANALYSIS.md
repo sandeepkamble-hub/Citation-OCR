@@ -30,8 +30,8 @@ recommendations and open decisions. It changes no approved rule. Details and tab
 
 ## Recommendation (summary)
 1. Software, no cost, ~2x: recognise only needed lines (keep the bottom citation-number area), prefetch next TIFF, parallel workers; re-test accuracy on all layouts.
-2. Production hardware (estimate ~10-20x vs today; confirm with a 100-image trial first): 12-16 core modern CPU, 32 GB RAM, 1 TB NVMe, 6-10 parallel workers. Indicative USD 1,500-2,500.
-3. GPU (NVIDIA RTX 4060/4070 class, 8-12 GB, +USD 300-800) only if handwritten share is large or volume grows; needed for practical handwriting and for training on QC data.
+2. Production hardware (estimate ~10-20x vs today; confirm with a 100-image trial first): 12-16 core modern CPU, 32 GB RAM, 1 TB NVMe, 6-10 parallel workers.
+3. GPU (NVIDIA RTX 4060/4070 class, 8-12 GB) only if handwritten share is large or volume grows; needed for practical handwriting and for training on QC data.
 4. Ladder: 3x (~10 s) software only; 6x (~5 s) software + modern 6-8 core PC; 10x (~2.8 s) software + 12-16 core workstation (recommended); 50x (~0.6 s) + GPU or two workstations.
 5. Hardware gains are ESTIMATES (public CPU benchmark ratios + measurements here). Benchmark before buying (project rule).
 
@@ -52,3 +52,9 @@ recommendations and open decisions. It changes no approved rule. Details and tab
 - 8-hour window or overnight allowed?
 - Approve software speed changes (with accuracy re-testing)?
 - Approve a rule for 3-letter Model codes from the Final output?
+
+## Update 2026-12-14 (document reissued; no cost column any more - owner instruction)
+- Measured with the rebuilt exe (this PC, one worker, quiet): 2516SC 11.3 s/image (101 images, 19.0 min); 2506SC double-side 11.1 s/image (18.7 min). Was ~28 s on 2026-12-09 (about 2.5x faster, software only). 3,500 images = ~10.8 h: 12-hour day met, 8-hour not.
+- Remaining speed needs hardware (option B estimate 1-2 s/image) - still estimates, benchmark first. Workers: 1 on this 2-core PC, ~half the threads on bigger CPUs.
+- Accuracy vs Final output: 2506SC (double-side, exe run) all fields 95-100%, 99.05% over 19 fields (Model 98, Year 95, Class 97, Hair/Date 98); 2516SC 98.9% (Model 82, Make 97). LAPD and handwriting not re-measured.
+- Do not put prices or a cost column in this document.

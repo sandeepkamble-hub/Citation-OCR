@@ -55,7 +55,7 @@ def test_one_row_per_tiff_and_checks_pass(tmp_path):
     assert [r["ImageNumber"] for r in rows] == ["A_1", "A_2", "A_3"]
     assert all(r["BatchNumber"] == "Batch_X" for r in rows)
     assert s["problems"] == [] and s["failures"] == 0
-    assert s["csv"].name == "Batch_X.csv"
+    assert s["csv"].name == "Batch_X_Phase 1.csv"
 
 
 def test_csv_has_bom_and_header(tmp_path):
@@ -111,10 +111,10 @@ def test_never_overwrites_existing_csv(tmp_path):
     batch = make_batch(tmp_path, ["A_1.TIF"])
     out = tmp_path / "out"
     out.mkdir()
-    (out / "Batch_X.csv").write_text("keep")
+    (out / "Batch_X_Phase 1.csv").write_text("keep")
     with pytest.raises(FileExistsError):
         rb.run_batch(batch, fake_reader, out, out / "internal", out / "log.txt")
-    assert (out / "Batch_X.csv").read_text() == "keep"
+    assert (out / "Batch_X_Phase 1.csv").read_text() == "keep"
 
 
 def test_limit(tmp_path):
@@ -170,23 +170,7 @@ def test_word_containing_pin_is_not_a_pin_label():
     assert cit([("Citation Number: SPIN1234", 1100, 100, 600)]) == "SPIN1234"
 
 
-@pytest.fixture(scope="module")
-def tk_root():
-    """One Tk window for all GUI tests (creating a second one in the same process fails)."""
-    import tkinter
-    try:
-        root = tkinter.Tk()
-    except tkinter.TclError:
-        pytest.skip("no display")
-    root.withdraw()
-    yield root
-    root.destroy()
-
-
-def fresh(root):
-    for child in root.winfo_children():
-        child.destroy()
-    return root
+from conftest import fresh  # noqa: E402  (the shared window is the tk_root fixture in conftest.py)
 
 
 def test_progress_callback_reports_every_image(tmp_path):
@@ -207,7 +191,7 @@ def test_gui_window_builds_and_validates_folders(tmp_path, monkeypatch, tk_root)
     monkeypatch.setattr(messagebox, "showwarning", lambda *a, **k: shown.append(a[0]))
     app = gui.App(root, "")
     assert app.output_var.get().replace("/", chr(92)) == r"C:\Citations_new\OCR Output"      # the shared default folders
-    assert app.input_var.get().replace("/", chr(92)) == r"C:\Citations_new\Images"
+    assert app.input_var.get() == ""          # starts empty: no counts until a batch is chosen (owner, 2026-12-10)
     app.input_var.set(str(tmp_path / "does_not_exist"))
     app.start()
     assert shown == ["Input folder"] and not app.running

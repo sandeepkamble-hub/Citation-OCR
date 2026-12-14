@@ -8,6 +8,7 @@ Rule for a value: already a code of the list -> kept. The full name of a code ->
 a value that is not in the list and is not a known spelling variant is left blank).
 """
 import json
+import difflib
 import re
 from pathlib import Path
 
@@ -19,11 +20,15 @@ BUNDLED = (Path(getattr(sys, "_MEIPASS", "")) / "valid_codes.json") if getattr(s
 MASTERS = cfg.DATA_DIR / "Valid Code list" / "Masters.xlsx"
 # printed spelling -> list code, per field. Learned from the real forms and Final output files.
 ALIASES = {
-    "Hair": {"BRN": "BRO", "AUB": "RED", "GRAY": "GRY", "GREY": "GRY", "BLOND": "BLN", "BLONDE": "BLN"},
+    "Hair": {"BRN": "BRO", "AUB": "RED", "GRAY": "GRY", "GREY": "GRY", "BLOND": "BLN", "BLONDE": "BLN",
+             "GRAY OR PARTIALLY GRAY": "GRY"},   # the printed name on the Montebello notice
     "Eyes": {"BRN": "BRO", "HZL": "HAZ", "GRAY": "GRY"},
     "Color": {"WHI": "WHT", "GREY": "GRY", "GRAY": "GRY"},
-    "BodyStyle": {}, "Make": {}, "Model": {},
+    "BodyStyle": {}, "Model": {},
+    # full names printed on the Montebello notice (2026-12-14, from the Final output of batch 2506SC)
+    "Make": {"CHEVROLET": "CHEVY", "GENERAL MOTORS": "GMC", "GENERAL": "GMC", "MITSUBISHI": "MITSU"},
 }
+DIGIT_AS_LETTER = str.maketrans("80", "BO")   # Hair, Eyes and Color codes are letters only: "8RN" is BRN
 
 
 def _rows(workbook, name):
@@ -94,6 +99,9 @@ def to_code(field, text, valid=None):
     if value in codes:
         return value
     alias = ALIASES.get(field, {}).get(value)
+    if alias is None and field == "Make":   # one letter misread in a long printed name: "HITSUBISHI"
+        alias = next((c for a, c in ALIASES["Make"].items() if len(a) >= 7 and len(a) == len(value)
+                      and sum(x != y for x, y in zip(a, value)) <= 1), None)
     if alias in codes:
         return alias
     names = {n.upper(): c for c, n in codes.items()}
@@ -102,9 +110,12 @@ def to_code(field, text, valid=None):
     if value in names:
         return names[value]
     if field == "BodyStyle":   # "4Door", "4 Door Hatchback"
-        found = re.match(r"([234])\s*-?\s*(?:DOOR|DR|D)\b", value) or re.match(r"([234])DOOR", value.replace(" ", ""))
+        found = re.search(r"\b([234])\s*-?\s*(?:DO+[AR]{1,2}|DR|D)\b", value) or re.match(r"([234])DOOR", value.replace(" ", ""))
         return found[1] + "D" if found and found[1] + "D" in codes else ""
     if field in ("Hair", "Eyes", "Color"):   # a full name with extra words: "BLOND OR STRAWBERRY"
+        letters = value.translate(DIGIT_AS_LETTER)
+        if letters != value:   # "8RN": a letter misread as a digit (these codes have no digits), 2026-12-10
+            return to_code(field, letters, valid)
         return ""
     short = _key(value)
     if field == "Make":
@@ -116,6 +127,34 @@ def to_code(field, text, valid=None):
         hits = {c for n, c in names.items() if len(short) >= 3 and _key(n).startswith(short)}
         return hits.pop() if len(hits) == 1 else ""
     return ""
+
+
+# Body Style boxes sometimes hold the full model name ("Utility", "Pick up Truck"). Owner rule 2026-12-14: when that
+# name is in the VEHICLEMODEL sheet, it is the Model. These short names are written by the form for the list's general codes.
+BODY_AS_MODEL = {"UTILITY": "UTI", "PICKUPTRUCK": "PK", "PICKUP": "PK", "VAN": "VN", "STATIONWAGON": "STA",
+                 "WAGON": "WAG", "TRUCK": "TK", "TRACTOR": "TR", "TRAILER": "TRA"}
+
+
+BODY_ONLY = {"COUPE", "SEDAN", "HATCHBACK", "CONVERTIBLE", "SEDANSPORT"}   # real body styles, never a model
+
+
+def model_from_body_style(text, valid=None):
+    """The Model code when the Body Style text is a vehicle model name of the list, else ""."""
+    valid = lists() if valid is None else valid
+    key = re.sub(r"[^A-Z]", "", text.upper())
+    if len(key) < 3 or key in BODY_ONLY:
+        return ""
+    codes = valid.get("Model", {})
+    keys = dict(BODY_AS_MODEL)
+    for name, code in valid.get("ModelNames", {}).items():
+        keys.setdefault(re.sub(r"[^A-Z]", "", name), code)
+    code = keys.get(key)
+    if code is None and len(key) >= 5:   # one or two letters misread: "UTILLTY", "PLCKUPTRUCK"
+        near = difflib.get_close_matches(key, [k for k in keys if len(k) >= 5], n=2, cutoff=0.8)
+        if near and (len(near) == 1 or keys[near[0]] == keys[near[1]] or
+                     difflib.SequenceMatcher(None, key, near[0]).ratio() - difflib.SequenceMatcher(None, key, near[1]).ratio() >= 0.03):
+            code = keys[near[0]]
+    return code if code in codes else ""
 
 
 def apply(results):
@@ -131,4 +170,10 @@ def apply(results):
             result.value = code
             if not code:
                 result.reason = "not_in_valid_code_list"
+    model, body = results.get("Model"), changes.get("BodyStyle")
+    if model is not None and not model.value and body is not None:   # the Body Style box holds the model name
+        code = model_from_body_style(body[0])
+        if code:
+            model.value, model.reason = code, ""
+            changes["Model"] = [body[0] + " (Body Style)", code]
     return changes

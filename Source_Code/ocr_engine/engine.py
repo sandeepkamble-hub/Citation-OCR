@@ -63,10 +63,56 @@ def load_gray(path):
     return np.repeat(gray[:, :, None], 3, axis=2)
 
 
+# ---- loading the next image while the current one is read (speed change, 2026-12-09) ---------------------------------
+_pending, _last_page, _pool = {}, {}, []
+
+
+def _load_page(path):
+    import page_split
+
+    page = load_gray(path)
+    limit, info = page_split.find_left_part(page[:, :, 0])
+    return page, limit, info
+
+
+def prefetch(path):
+    """Start loading an image in a background thread; take_page(path) then returns it without waiting."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    if not _pool:
+        _pool.append(ThreadPoolExecutor(max_workers=1))
+    key = str(path)
+    if key not in _pending:
+        _pending[key] = _pool[0].submit(_load_page, path)
+
+
+def take_page(path):
+    """(page, left-part limit, info) of an image: the prefetched copy if there is one, else loaded now."""
+    future = _pending.pop(str(path), None)
+    if future is not None:
+        try:
+            return future.result()
+        except Exception:
+            pass   # a failed prefetch is loaded again below, so the real error is raised in the normal place
+    return _load_page(path)
+
+
+def remember_page(path, page):
+    """Keep the page just read, so the check boxes can use it without loading the file again."""
+    _last_page.clear()
+    _last_page[str(path)] = page
+
+
+def gray_of(path):
+    """The full page (three-channel array) of the image read last, or loaded now if it is another image."""
+    return _last_page.get(str(path)) if str(path) in _last_page else load_gray(path)
+
+
 class OcrEngine:
     """Loads the three approved models once, forces CPU, and reads images one by one."""
 
-    def __init__(self):
+    def __init__(self, threads=0):
+        """threads: CPU threads for this engine (0 = let ONNX Runtime decide). Parallel workers use 1 each."""
         check_environment()
         block_network()
         import onnxruntime as ort
@@ -90,7 +136,12 @@ class OcrEngine:
         folder = model_folder()
         params = {f"{role}.model_path": str(folder / name) for role, (name, _) in cfg.MODELS.items()}
         params.update({"Global.text_score": 0.0, "Global.max_side_len": cfg.MAX_SIDE,
-                       "Global.min_side_len": cfg.MIN_SIDE, "Global.use_cls": True, "Global.log_level": "critical"})
+                       "Global.min_side_len": cfg.MIN_SIDE, "Global.use_cls": False, "Global.log_level": "critical"})
+        # use_cls False (2026-12-10, Quality Gap analysis of batch 2516SC): the line-orientation step turned short,
+        # upright lines upside down (5'06" -> "90.9", NISS -> "SSIN"). The pages are always upright, so it is not used.
+        if threads > 0:
+            params["EngineConfig.onnxruntime.intra_op_num_threads"] = threads
+            params["EngineConfig.onnxruntime.inter_op_num_threads"] = 1
         self._engine = rapidocr.RapidOCR(params=params)
         self._captured = {}
         self._attach_capture()
@@ -99,9 +150,9 @@ class OcrEngine:
             raise EngineError("a model session is not CPU only")
 
     def _attach_capture(self):
-        """Keep every candidate line, including low-score ones (RapidOCR would drop them)."""
+        """Keep the detected boxes (RapidOCR would drop low-score lines later)."""
         e, cap = self._engine, self._captured
-        detect, classify, recognise = e.detect_and_crop, e.cls_and_rotate, e.recognize_txt
+        detect = e.detect_and_crop
 
         def _detect(img, op_record):
             import copy
@@ -111,13 +162,7 @@ class OcrEngine:
             cap["op_record"] = copy.deepcopy(op_record)
             return crops, result
 
-        def _recognise(images):
-            result = recognise(images)
-            cap["texts"] = [str(t) for t in result.txts]
-            cap["scores"] = [float(s) for s in result.scores]
-            return result
-
-        e.detect_and_crop, e.recognize_txt = _detect, _recognise
+        e.detect_and_crop = _detect
 
     def _warm_up(self):
         import cv2
@@ -127,31 +172,56 @@ class OcrEngine:
         cv2.putText(page, "TEST 12345", (40, 125), cv2.FONT_HERSHEY_SIMPLEX, 2.5, (0, 0, 0), 5)
         self.read_array(page)
 
-    def read_array(self, bgr):
-        """([{text, box, recognition_score}], (width, height))."""
+    def read_array(self, bgr, only_needed=True):
+        """([{text, box, recognition_score}], (width, height)).
+
+        only_needed: read only the text lines the field rules can use (line_budget); False reads every line."""
+        import line_budget
         from rapidocr.utils.process_img import map_boxes_to_original
 
-        cap = self._captured
+        engine, cap = self._engine, self._captured
         cap.clear()
-        self._engine(bgr, use_det=True, use_rec=True)
         height, width = bgr.shape[:2]
-        if "boxes" not in cap:
+        image, op_record = engine.preprocess_img(engine.load_img(bgr))
+        try:
+            crops, _ = engine.detect_and_crop(image, op_record)
+        except Exception as error:   # RapidOCR raises when the page has no text at all
+            if type(error).__name__ != "RapidOCRError":
+                raise
             return [], (width, height)
         boxes = map_boxes_to_original(cap["boxes"].copy(), cap["op_record"], height, width)
-        if not (len(boxes) == len(cap["texts"]) == len(cap["scores"])):
+        if len(boxes) != len(crops):
             raise EngineError("result counts do not match")
-        lines = [{"text": t, "box": [[round(float(x), 1), round(float(y), 1)] for x, y in b],
-                  "recognition_score": s} for b, t, s in zip(boxes, cap["texts"], cap["scores"])]
+
+        def read(indices):
+            # no line-orientation step (see use_cls above): the crops are read as they are on the upright page
+            result = engine.recognize_txt([crops[i] for i in indices])
+            if not (len(result.txts) == len(result.scores) == len(indices)):
+                raise EngineError("result counts do not match")
+            return [(str(t), float(sc)) for t, sc in zip(result.txts, result.scores)]
+
+        rects = [(float(b[:, 0].min()), float(b[:, 1].min()), float(b[:, 0].max()), float(b[:, 1].max())) for b in boxes]
+        done = line_budget.read_needed(rects, (width, height), read) if only_needed else dict(
+            zip(range(len(crops)), read(list(range(len(crops))))))
+        self.last_read = {"detected": len(crops), "read": len(done)}
+        lines = [{"text": done[i][0], "box": [[round(float(x), 1), round(float(y), 1)] for x, y in boxes[i]],
+                  "recognition_score": done[i][1]} for i in sorted(done)]
         return lines, (width, height)
+
+    def recognize(self, images):
+        """[(text, score)] for small images that each hold one line of text (no detection step)."""
+        result = self._engine.recognize_txt(list(images))
+        if len(result.txts) != len(images):
+            raise EngineError("result counts do not match")
+        return [(str(t), float(s)) for t, s in zip(result.txts, result.scores)]
 
     def read_tiff(self, path):
         """([{text, box, recognition_score}], (width, height), info). On a two-part page (form on the left, pictures on
         the right) only the left part is read and (width, height) is the size of that part; info says so."""
         import numpy as np
-        import page_split
 
-        page = load_gray(path)
-        limit, info = page_split.find_left_part(page[:, :, 0])
+        page, limit, info = take_page(path)
+        remember_page(path, page)
         if limit is not None:
             page = np.ascontiguousarray(page[:, :limit])
             info["left_part_width"] = limit

@@ -103,7 +103,9 @@ def caption_candidates(lines, key):
                 chosen = min(under, key=lambda o: (round((o.top - line.bottom) / (0.6 * line.height)),
                                                    abs((o.left + o.right) / 2 - (left + right) / 2)), default=None)
             else:
-                chosen = min(under, key=lambda o: (o.top, abs(o.left - left)), default=None)
+                # the nearest row first (tops within 0.6 line heights are one row), then the one nearest the caption's left
+                # edge: "2017" beside "CHEVROLET" is the year under "Yr. of Veh." (2026-12-14, double-side batch)
+                chosen = min(under, key=lambda o: (round(o.top / (0.6 * line.height)), abs(o.left - left)), default=None)
             # a value printed below the caption wins; text to the right is read only when there is nothing below
             if chosen is None and i + 1 == len(line.found):
                 beside = [o for o in _beside(lines, line) if not _is_label(o)]
@@ -207,7 +209,8 @@ def _time_and_ampm(lines, min_score):
 
 def _race_and_ethnicity(lines, min_score):
     def parse(variant, text):   # a single "0" or "8" is the letter O or B misread (race codes are letters only)
-        return norm.race_ethnicity(variant, {"0": "O", "8": "B"}.get(text.strip(), text))
+        text = text.strip(" .,:;'`_-")   # a speck read beside the letter ("B."), 2026-12-10
+        return norm.race_ethnicity(variant, {"0": "O", "8": "B"}.get(text, text))
 
     values, reasons, candidates, _, found = _collect(lines, "RaceEthnicity", parse, min_score)
     pair = _decide(values, reasons, found, candidates)

@@ -1,11 +1,18 @@
 """Commercial check boxes of the CHP 215 notice: "Commercial  [ ]Y [ ]N".
 
-Owner rule (2026-12-09): Y checked -> "Y". N checked -> blank. Both checked -> blank. Neither -> blank.
+Owner rule (2026-12-10): only Y checked -> "Y". N checked, both checked or neither checked -> "N".
+Boxes not found (another layout) -> blank.
 (The separate "Commercial Vehicle" box is a different field and is not read.)
 A checked box is filled in; an empty one shows an enclosed white hole. The boxes are found from the printed word "Commercial" and
 sit at fixed distances from it (measured on 300 DPI scans, relative to the caption's top-left corner).
 """
 import re
+
+# Montebello-type notice (2026-12-14): "Time [ ] AM / [ ] PM" and "Commercial [ ] Yes [ ] No". The OCR often drops the box
+# symbol, so the square boxes are found on the image: a square outline next to the printed word, ticked or empty inside.
+SQUARE_MIN, SQUARE_MAX = 0.30, 0.85    # box side as a share of the printed line's height (a box is about 30 px at 500 DPI)
+TICK_INK = 0.05                        # a ticked box has at least this share of dark pixels inside (an empty one about 0)
+AM_PM = re.compile(r"^\W*[A-Za-z]?\s*(AM|PM)\W*$", re.I)
 
 Y_BOX, N_BOX = (32, 45), (91, 45)     # centre of each box: (dx, dy) from the caption top-left, at 300 DPI
 REFERENCE_WIDTH = 2555                # page width at 300 DPI, to scale the distances (line heights vary too much)
@@ -46,11 +53,96 @@ def _checked(gray, cx, cy):
 
 
 def read_commercial(gray, lines):
-    """(value, detail). value "Y" or "". detail: {} when the layout was not found, else the size of the white hole in each box."""
+    """(value, detail). value "Y" or "N", or "" when the boxes are not found. detail: {} when the layout was not found, else the size of the white hole in each box."""
     caption = _caption(lines)
     if caption is None:
-        return "", {}
+        return read_commercial_boxes(gray, lines)
     scale = gray.shape[1] / REFERENCE_WIDTH
     y, y_hole = _checked(gray, caption.left + Y_BOX[0] * scale, caption.top + Y_BOX[1] * scale)
     n, n_hole = _checked(gray, caption.left + N_BOX[0] * scale, caption.top + N_BOX[1] * scale)
-    return ("Y" if y and not n else ""), {"y_hole": y_hole, "n_hole": n_hole, "y": y, "n": n}
+    return ("Y" if y and not n else "N"), {"y_hole": y_hole, "n_hole": n_hole, "y": y, "n": n}
+
+
+def _square_boxes(gray, x0, y0, x1, y1, line_height):
+    """[(x, y, side)] of the square outlines (an empty or a ticked box) inside the window, left to right."""
+    import cv2
+    import numpy as np
+
+    x0, y0 = max(0, int(x0)), max(0, int(y0))
+    ink = (gray[y0:int(y1), x0:int(x1)] < 128).astype(np.uint8)
+    if ink.size == 0:
+        return []
+    count, _labels, stats, _ = cv2.connectedComponentsWithStats(ink, connectivity=8)
+    height, width = ink.shape
+    found = []
+    for i in range(1, count):
+        x, y, w, h, area = (int(v) for v in stats[i])
+        touches = x <= 0 or y <= 0 or x + w >= width or y + h >= height   # cut by the window: a line or a letter
+        if touches or not (SQUARE_MIN * line_height <= w <= SQUARE_MAX * line_height)                 or not (SQUARE_MIN * line_height <= h <= SQUARE_MAX * line_height) or not 0.75 <= w / h <= 1.35:
+            continue
+        if area > 0.75 * w * h:   # a solid blob (a full stop, a letter bar), not an outline
+            continue
+        cut = ink[y:y + h, x:x + w]   # the outline is a few pixels thick and may lean a little: look at a 3-pixel edge band
+        edges = (cut[:3].max(axis=0).mean(), cut[-3:].max(axis=0).mean(), cut[:, :3].max(axis=1).mean(),
+                 cut[:, -3:].max(axis=1).mean())
+        if min(edges) < 0.85:   # all four sides drawn (boxes measure 0.94 or more, the letters Y, N, e, s at most 0.4)
+            continue
+        found.append((x0 + x, y0 + y, (w + h) // 2, w, h))
+    return sorted(found)
+
+
+def _ticked_box(gray, box):
+    """True when the box holds a tick: the share of dark pixels in its inner part (outline excluded)."""
+    x, y, _side, w, h = box
+    inset_x, inset_y = max(3, int(w * 0.22)), max(3, int(h * 0.22))
+    inner = gray[y + inset_y: y + h - inset_y, x + inset_x: x + w - inset_x]
+    return inner.size > 0 and float((inner < 128).mean()) >= TICK_INK
+
+
+def read_ampm(gray, lines):
+    """(value, detail): "A" when only the AM box is ticked, "P" when only the PM box is, else "" (both, neither, not found)."""
+    time = [l for l in lines if l.text.strip().strip(":").lower() == "time"]
+    ticks = {}
+    for line in lines:
+        match = AM_PM.match(line.text.strip())
+        if not match or not any(0 < line.left - t.right < 12 * t.height and -1.5 * t.height < line.top - t.top < 4 * t.height
+                                for t in time):
+            continue
+        height = line.height
+        cy = (line.top + line.bottom) / 2
+        boxes = _square_boxes(gray, line.left - 1.5 * height, cy - 0.55 * height, line.left + 1.0 * height,
+                              cy + 0.55 * height, height)
+        if len(boxes) == 1:
+            ticks[match[1].upper()] = _ticked_box(gray, boxes[0])
+    detail = {"am": ticks.get("AM"), "pm": ticks.get("PM")}
+    if set(ticks) != {"AM", "PM"}:
+        return "", {}
+    if ticks["AM"] != ticks["PM"]:
+        return ("A" if ticks["AM"] else "P"), detail
+    return "", detail
+
+
+def _caption_age(lines):
+    """The "Commercial" caption with the "Age" caption beside it (the Montebello-type notice), or None."""
+    for line in lines:
+        if line.text.strip().strip(":").lower() != "commercial":
+            continue
+        for other in lines:
+            if other is not line and other.text.strip().lower() in ("age", "birth date")                     and abs(other.top - line.top) < line.height and 0 < other.left - line.right < 12 * line.height:
+                return line
+    return None
+
+
+def read_commercial_boxes(gray, lines):
+    """(value, detail) for "Commercial [ ] Yes [ ] No" printed under the caption: Y when only Yes is ticked, else N
+    (the same owner rule as the CHP form). ("", {}) when the two boxes are not found."""
+    caption = _caption_age(lines)
+    if caption is None:
+        return "", {}
+    height = caption.height
+    boxes = _square_boxes(gray, caption.left - 0.9 * height, caption.bottom - 0.1 * height, caption.right + 0.4 * height,
+                          caption.bottom + 1.3 * height, height)
+    if len(boxes) != 2:
+        return "", {}
+    y, n = _ticked_box(gray, boxes[0]), _ticked_box(gray, boxes[1])
+    return ("Y" if y and not n else "N"), {"y": y, "n": n}
