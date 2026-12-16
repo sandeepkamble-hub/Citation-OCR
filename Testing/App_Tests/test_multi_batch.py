@@ -75,7 +75,7 @@ def test_batches_run_one_after_another_and_report(tmp_path, monkeypatch):
     tiffs(root / "1", ["00000000.tif", "A_1.TIF"])
     tiffs(root / "2", ["B_1.TIF"])
     out = tmp_path / "out"
-    dated = rb.dated_folder(out)
+    dated = rb.phase_folder(out)
     dated.mkdir(parents=True)
     (dated / "2_Phase 1.csv").write_text("existing")                    # batch 2 already has a CSV: skipped, not overwritten
     events, seen = [], []

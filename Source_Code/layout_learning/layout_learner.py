@@ -125,10 +125,13 @@ def _similar(layout, structure):
     return (shift, min(share, back)) if min(share, back) >= MIN_MATCH else None
 
 
-def learn(image_paths, progress=None):
-    """Group the images into layouts. Returns the result dictionary that is written to learned_layouts.json."""
+def learn(image_paths, progress=None, should_stop=None):
+    """Group the images into layouts. Returns the result dictionary that is written to learned_layouts.json.
+    should_stop() is asked before every image; when it returns True the images read so far are summarised."""
     layouts, unreadable, rows = [], [], []
     for number, path in enumerate(image_paths, 1):
+        if should_stop and should_stop():
+            break
         structure = measure(path)
         if structure is None or len(structure["h"]) < 4:
             unreadable.append(Path(path).name)
@@ -148,7 +151,7 @@ def learn(image_paths, progress=None):
         layout["members"].append({"name": Path(path).parent.name + "/" + Path(path).name, "shift": shift, "s": structure})
         if progress:
             progress(number, len(image_paths))
-    return _summarise(layouts, unreadable, len(image_paths))
+    return _summarise(layouts, unreadable, min(len(image_paths), len(unreadable) + sum(len(l['members']) for l in layouts)))
 
 
 def _cluster_values(values, tolerance):
@@ -208,6 +211,45 @@ def save(result, folder):
     return target
 
 
+def collect_paths(root, limit=0):
+    """The TIFFs to learn from: the batch folders under `root` (or `root` itself when it holds TIFFs). The batch header
+    image 00000000 carries no form and is skipped. limit = the first N images of each batch (0 = all)."""
+    root = Path(root)
+    paths = []
+    for batch in sorted(p for p in root.iterdir() if p.is_dir()) or [root]:
+        files = sorted(p for p in batch.iterdir() if p.suffix.lower() in (".tif", ".tiff") and p.stem != "00000000")
+        paths += files[:limit] if limit else files
+    return paths
+
+
+def load_previous(folder):
+    """The learned_layouts.json of an earlier run in `folder`, or None."""
+    try:
+        return json.loads((Path(folder) / "learned_layouts.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def compare(previous, result):
+    """{layout id of the new result: "new" | "known"} - a layout is "known" when an earlier layout has the same DPI and
+    page width and shares at least 75% of its horizontal rules (the review list of the weekly learning)."""
+    status = {}
+    for item in result["layouts"]:
+        mine = [r["at_in"] for r in item["horizontal_rules"]]
+        status[item["id"]] = "new"
+        for old in (previous or {}).get("layouts", []):
+            if abs(old["dpi"] - item["dpi"]) > 1 or abs(old["page_size_in"][0] - item["page_size_in"][0]) > 0.6:
+                continue
+            theirs = [r["at_in"] for r in old["horizontal_rules"]]
+            if not mine or not theirs:
+                continue
+            shift, share = _align(theirs, mine)
+            if share >= MIN_MATCH:
+                status[item["id"]] = "known"
+                break
+    return status
+
+
 def report(result):
     lines = [f"Layout learning: {result['images']} images, {len(result['layouts'])} layouts, "
              f"{len(result['unreadable'])} not usable"]
@@ -225,11 +267,7 @@ def main(argv):
     parser.add_argument("--out", default="C:/Citations_new/Learning/Learned", help="where learned_layouts.json is written")
     parser.add_argument("--limit", type=int, default=0, help="use only the first N images of each batch (trial)")
     args = parser.parse_args(argv)
-    root = Path(args.images)
-    paths = []
-    for batch in sorted(p for p in root.iterdir() if p.is_dir()) or [root]:
-        files = sorted(p for p in batch.iterdir() if p.suffix.lower() in (".tif", ".tiff") and p.stem != "00000000")
-        paths += files[: args.limit] if args.limit else files
+    paths = collect_paths(args.images, args.limit)
     result = learn(paths, lambda i, n: print(f"\r{i}/{n}", end="", flush=True) if i % 10 == 0 else None)
     print()
     print(report(result))

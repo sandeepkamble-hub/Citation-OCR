@@ -26,6 +26,7 @@ COLUMNS = (
     "Class", "Commercial", "Traffic", "NonTraffic",
 )
 NO_DATE = "999999"
+PHASE_FOLDER = "Phase 1"        # owner 2026-12-16: the CSVs are saved in <output folder>\<date>\<phase>\
 CSV_PHASE_SUFFIX = "_Phase 1"   # owner 2026-12-14: a finished Phase 1 batch is saved as <BatchName>_Phase 1.csv
 DATE_FOLDER_FORMAT = "%Y-%m-%d"   # the CSV is saved in <output folder>\<this date>\<BatchName>.csv
 DOCUMENT_TYPE_DEFAULT = "unclassified"   # internal records only; never a CSV column

@@ -10,7 +10,7 @@ Install
 
 Folders (fixed, on every PC)
 - Images:        C:\Citations_new\Images\<BatchName>\*.TIF       (the TIFF images of each batch)
-- OCR CSV files: C:\Citations_new\OCR Output\<date>\<BatchName>.csv   (found automatically; the newest date is used)
+- OCR CSV files: C:\Citations_new\OCR Output\<date>\Phase 1\<BatchName>_Phase 1.csv   (found automatically; the newest date is used)
 - QC results:    C:\Citations_new\QC Over\<today's date>\<BatchName>_QC_Over.csv   (the date folder is created if missing)
 
 Open batches (the main page)

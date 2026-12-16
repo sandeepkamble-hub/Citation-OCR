@@ -215,7 +215,7 @@ class OcrEngine:
             raise EngineError("result counts do not match")
         return [(str(t), float(s)) for t, s in zip(result.txts, result.scores)]
 
-    def read_tiff(self, path):
+    def read_tiff(self, path, only_needed=True):
         """([{text, box, recognition_score}], (width, height), info). On a two-part page (form on the left, pictures on
         the right) only the left part is read and (width, height) is the size of that part; info says so."""
         import numpy as np
@@ -225,5 +225,5 @@ class OcrEngine:
         if limit is not None:
             page = np.ascontiguousarray(page[:, :limit])
             info["left_part_width"] = limit
-        lines, size = self.read_array(page)
+        lines, size = self.read_array(page, only_needed)   # only_needed=False: every line (Phase 3)
         return lines, size, info

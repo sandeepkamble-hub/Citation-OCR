@@ -123,3 +123,18 @@ def test_phase_suffix_is_removed_from_the_batch_name_for_qc():
     import qc_batches
     assert qc_batches._plain_batch("20261207_2506SC_Phase 1") == "20261207_2506SC"
     assert qc_batches._plain_batch("20261207_2506SC") == "20261207_2506SC"
+
+
+def test_csv_is_saved_in_the_phase_folder_and_qc_finds_it(tmp_path):
+    import run_batch
+    import qc_batches
+    from datetime import datetime
+    assert run_batch.phase_folder("X:/out", datetime(2026, 12, 16)) == Path("X:/out/2026-12-16/Phase 1")
+    phase = tmp_path / "2026-12-16" / "Phase 1"
+    phase.mkdir(parents=True)
+    (phase / "20261207_2506SC_Phase 1.csv").write_text("x")
+    (phase / "OCR_Time_Report_20261216_101010.csv").write_text("x")
+    (tmp_path / "2026-12-10").mkdir()
+    (tmp_path / "2026-12-10" / "OLD.csv").write_text("x")          # an older file directly in the date folder
+    found = qc_batches.find_ocr_csvs(tmp_path)
+    assert set(found) == {"20261207_2506SC", "OLD"} and found["20261207_2506SC"][0] == "2026-12-16"

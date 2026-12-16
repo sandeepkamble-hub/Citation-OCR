@@ -63,7 +63,7 @@ def read_commercial(gray, lines):
     return ("Y" if y and not n else "N"), {"y_hole": y_hole, "n_hole": n_hole, "y": y, "n": n}
 
 
-def _square_boxes(gray, x0, y0, x1, y1, line_height):
+def _square_boxes(gray, x0, y0, x1, y1, line_height, max_fill=0.75):
     """[(x, y, side)] of the square outlines (an empty or a ticked box) inside the window, left to right."""
     import cv2
     import numpy as np
@@ -80,7 +80,7 @@ def _square_boxes(gray, x0, y0, x1, y1, line_height):
         touches = x <= 0 or y <= 0 or x + w >= width or y + h >= height   # cut by the window: a line or a letter
         if touches or not (SQUARE_MIN * line_height <= w <= SQUARE_MAX * line_height)                 or not (SQUARE_MIN * line_height <= h <= SQUARE_MAX * line_height) or not 0.75 <= w / h <= 1.35:
             continue
-        if area > 0.75 * w * h:   # a solid blob (a full stop, a letter bar), not an outline
+        if area > max_fill * w * h:   # a solid blob (a full stop, a letter bar), not an outline
             continue
         cut = ink[y:y + h, x:x + w]   # the outline is a few pixels thick and may lean a little: look at a 3-pixel edge band
         edges = (cut[:3].max(axis=0).mean(), cut[-3:].max(axis=0).mean(), cut[:, :3].max(axis=1).mean(),

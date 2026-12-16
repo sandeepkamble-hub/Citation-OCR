@@ -22,6 +22,7 @@ import extractor  # noqa: E402
 import section  # noqa: E402
 import checks  # noqa: E402
 import code_lists  # noqa: E402
+import phases  # noqa: E402
 
 
 def natural_key(name):
@@ -46,9 +47,12 @@ def find_batches(root):
     return batches + [p for p in subfolders if list_tiffs(p)]
 
 
-def blank_row(batch, image):
-    row = {name: "" for name in cfg.COLUMNS}
-    row.update(BatchNumber=batch, ImageNumber=image, DateOfViolation=cfg.NO_DATE)
+def blank_row(batch, image, phase="Phase 1"):
+    ph = phases.get(phase)
+    row = {name: "" for name in ph.columns}
+    row.update(BatchNumber=batch, ImageNumber=image)
+    if ph.no_date_field:
+        row[ph.no_date_field] = cfg.NO_DATE
     return row
 
 
@@ -92,8 +96,16 @@ def reread_blank_boxes(read_tiff, path, results, lines, page, min_score, record)
         record["cell_reread"] = done   # field: text read the second time; internal only
 
 
-def process_image(read_tiff, path, batch, min_score=extractor.MIN_SCORE, hand=None):
-    """(csv row, internal record). read_tiff(path) -> (candidate dicts, (width, height)[, info])."""
+def process_image(read_tiff, path, batch, min_score=extractor.MIN_SCORE, hand=None, phase="Phase 1"):
+    """(csv row, internal record). read_tiff(path) -> (candidate dicts, (width, height)[, info]).
+    phase chooses the fields that are read: "Phase 1" (default) or "Phase 3"."""
+    if phase == "Phase 3":
+        import phase3_step
+        return phase3_step.process_image(read_tiff, path, batch, min_score)
+    return _process_phase1(read_tiff, path, batch, min_score, hand)
+
+
+def _process_phase1(read_tiff, path, batch, min_score, hand):
     image = Path(path).stem
     row = blank_row(batch, image)
     if image == HEADER_STEM:   # batch header: no OCR, blank row (only the batch and image numbers)
@@ -151,12 +163,12 @@ def _worker_init():
 
 
 def _worker_process(job):
-    path, batch, min_score = job
-    return process_image(_worker_engine.read_tiff, path, batch, min_score)
+    path, batch, min_score, phase = job
+    return process_image(_worker_engine.read_tiff, path, batch, min_score, phase=phase)
 
 
 def run_batch(batch_dir, read_tiff, csv_dir, internal_dir, log_path, min_score=extractor.MIN_SCORE, limit=0,
-              progress=None, hand=None, workers=1):
+              progress=None, hand=None, workers=1, phase="Phase 1"):
     batch_dir = Path(batch_dir)
     batch = batch_dir.name
     names = list_tiffs(batch_dir)[: limit or None]
@@ -170,7 +182,7 @@ def run_batch(batch_dir, read_tiff, csv_dir, internal_dir, log_path, min_score=e
         if workers > 1 and hand is None:   # several images at the same time, each worker with its own engine
             from concurrent.futures import ProcessPoolExecutor
             pool = ProcessPoolExecutor(max_workers=workers, initializer=_worker_init)
-            results = pool.map(_worker_process, [(batch_dir / name, batch, min_score) for name in names])
+            results = pool.map(_worker_process, [(batch_dir / name, batch, min_score, phase) for name in names])
         for n, name in enumerate(names, 1):
             t0 = time.perf_counter()
             if pool is not None:
@@ -178,7 +190,7 @@ def run_batch(batch_dir, read_tiff, csv_dir, internal_dir, log_path, min_score=e
             else:
                 if n < len(names):
                     _prefetch(batch_dir / names[n])   # load the next image while this one is read
-                row, record = process_image(read_tiff, batch_dir / name, batch, min_score, hand)
+                row, record = process_image(read_tiff, batch_dir / name, batch, min_score, hand, phase)
             rows.append(row)
             failures += record["status"] != "ok"
             need_look += record["status"] != "ok" or bool(record["warnings"])
@@ -195,10 +207,10 @@ def run_batch(batch_dir, read_tiff, csv_dir, internal_dir, log_path, min_score=e
         log.close()
         if pool is not None:
             pool.shutdown(wait=True, cancel_futures=True)
-    csv_path = Path(csv_dir) / csv_file_name(batch)
-    csv_writer.write_batch_csv(csv_path, rows)
+    csv_path = Path(csv_dir) / csv_file_name(batch, phase)
+    csv_writer.write_batch_csv(csv_path, rows, phases.get(phase).columns)
     hashes_after = {n: _hash(batch_dir / n) for n in names}
-    problems = checks.check_batch(csv_path, names, hashes_before, hashes_after)
+    problems = checks.check_batch(csv_path, names, hashes_before, hashes_after, phases.get(phase).columns)
     return {"csv": csv_path, "images": len(names), "failures": failures, "need_look": need_look, "problems": problems,
             "seconds": round(time.perf_counter() - start, 1)}
 
@@ -217,9 +229,14 @@ def _hash(path):
     return engine.sha256_of(path)
 
 
-def csv_file_name(batch):
+def phase_folder(root, when=None, phase="Phase 1"):
+    """<root>/<YYYY-MM-DD>/<phase>: the folder the CSV files (and the time report) of one phase are saved in."""
+    return dated_folder(root, when) / phases.get(phase).folder
+
+
+def csv_file_name(batch, phase="Phase 1"):
     """<BatchName>_Phase 1.csv (the BatchNumber column still holds the plain batch folder name)."""
-    return f"{batch}{cfg.CSV_PHASE_SUFFIX}.csv"
+    return f"{batch}{phases.get(phase).suffix}.csv"
 
 
 def dated_folder(root, when=None):
@@ -239,7 +256,8 @@ def make_reader(enabled):
     return reader
 
 
-def execute_batch(batch_dir, production, limit=0, csv_dir=None, progress=None, engine_obj=None, hand=None, workers=1):
+def execute_batch(batch_dir, production, limit=0, csv_dir=None, progress=None, engine_obj=None, hand=None, workers=1,
+                  phase="Phase 1"):
     """Run OCR on one batch folder and write its CSV. Returns (exit code, summary or None); 0 = all checks passed.
     The summary has the batch name, image count, start / end time and seconds, for the time report."""
     import engine
@@ -247,9 +265,9 @@ def execute_batch(batch_dir, production, limit=0, csv_dir=None, progress=None, e
     batch = batch_dir.name
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     if production or csv_dir:
-        csv_dir, base = dated_folder(csv_dir or cfg.PRODUCTION_CSV_DIR), cfg.LOG_DIR / f"{batch}_{stamp}"
-        if (csv_dir / csv_file_name(batch)).exists():  # stop before the long OCR run, not after
-            print(f"STOPPED: {csv_file_name(batch)} already exists in {csv_dir}. It is never overwritten; move or rename it first.")
+        csv_dir, base = phase_folder(csv_dir or cfg.PRODUCTION_CSV_DIR, phase=phase), cfg.LOG_DIR / f"{batch}_{stamp}"
+        if (csv_dir / csv_file_name(batch, phase)).exists():  # stop before the long OCR run, not after
+            print(f"STOPPED: {csv_file_name(batch, phase)} already exists in {csv_dir}. It is never overwritten; move or rename it first.")
             return 2, None
     else:
         csv_dir = base = cfg.TEST_OUTPUT_DIR / f"run_{stamp}"
@@ -266,7 +284,7 @@ def execute_batch(batch_dir, production, limit=0, csv_dir=None, progress=None, e
     csv_dir.mkdir(parents=True, exist_ok=True)
     started = datetime.now()
     summary = run_batch(batch_dir, engine_obj.read_tiff if engine_obj else None, csv_dir, base / "internal",
-                        base / "log.txt", limit=limit, progress=progress, hand=hand, workers=workers)
+                        base / "log.txt", limit=limit, progress=progress, hand=hand, workers=workers, phase=phase)
     summary.update(batch=batch, started=started, ended=datetime.now())
     print(f"Done: {summary['images']} images, {summary['failures']} failed, {summary['seconds']}s. "
           f"CSV: {summary['csv']}")
@@ -274,15 +292,15 @@ def execute_batch(batch_dir, production, limit=0, csv_dir=None, progress=None, e
     return (1 if summary["problems"] else 0), summary
 
 
-def execute(batch_dir, production, limit=0, csv_dir=None, progress=None, handwriting=False, workers=1):
+def execute(batch_dir, production, limit=0, csv_dir=None, progress=None, handwriting=False, workers=1, phase="Phase 1"):
     """One batch folder, exit code only (kept for the command line and the older tests)."""
     hand = make_reader(handwriting)
     if handwriting and hand is None:
         return 2
-    return execute_batch(batch_dir, production, limit, csv_dir, progress, hand=hand, workers=workers)[0]
+    return execute_batch(batch_dir, production, limit, csv_dir, progress, hand=hand, workers=workers, phase=phase)[0]
 
 
-def execute_all(batches, csv_dir, progress=None, batch_event=None, handwriting=False, workers=None):
+def execute_all(batches, csv_dir, progress=None, batch_event=None, handwriting=False, workers=None, phase="Phase 1"):
     """Read several batch folders ONE BY ONE (the first is finished before the second starts). The OCR models are
     loaded once. A batch whose CSV already exists is skipped (never overwritten) and the others go on.
     Returns (worst exit code, report rows). batch_event(kind, number, count, batch_name) is called with kind
@@ -308,7 +326,7 @@ def execute_all(batches, csv_dir, progress=None, batch_event=None, handwriting=F
             batch_event("start", number, len(batches), batch_dir.name)
         print(f"Batch {number} of {len(batches)}: {batch_dir.name}")
         code, summary = execute_batch(batch_dir, True, csv_dir=csv_dir, progress=progress, engine_obj=engine_obj, hand=hand,
-                                      workers=workers)
+                                      workers=workers, phase=phase)
         if summary:
             summary["status"] = "Done" if code == 0 else "Done with problems"
         else:
@@ -331,6 +349,7 @@ def main(argv=None):
                         help="write the CSV to Output/Batch_CSV (default: a new test folder)")
     parser.add_argument("--handwriting", action="store_true",
                         help="handwritten forms: also read the filled-in boxes with the local handwriting model")
+    parser.add_argument("--phase", default="Phase 1", choices=("Phase 1", "Phase 3"), help="the fields to read (default Phase 1)")
     parser.add_argument("--limit", type=int, default=0, help="process only the first N images (trial runs)")
     parser.add_argument("--workers", type=int, default=1, help="images read at the same time (default 1)")
     args = parser.parse_args(argv)
@@ -347,7 +366,7 @@ def main(argv=None):
         return 0
     if args.limit:
         print("--limit is for trial runs: the CSV will have fewer rows than the batch.")
-    return execute(batch_dir, args.production, args.limit, handwriting=args.handwriting, workers=args.workers)
+    return execute(batch_dir, args.production, args.limit, handwriting=args.handwriting, workers=args.workers, phase=args.phase)
 
 
 if __name__ == "__main__":

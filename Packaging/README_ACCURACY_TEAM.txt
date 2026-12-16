@@ -6,7 +6,7 @@ Everything stays on this PC. The CSV files and the images are only read, never c
 BEFORE YOU START
 1. Double-click Start_Citation_Accuracy.bat (first start takes about 30 seconds).
 2. The files are found automatically:
-     OCR CSV      C:\Citations_new\OCR Output\<date folder>\<Batch>.csv
+     OCR CSV      C:\Citations_new\OCR Output\<date folder>\Phase 1\<Batch>_Phase 1.csv
      QC Over CSV  C:\Citations_new\QC Over\<date folder>\<Batch>_QC_Over.csv
      Images       C:\Citations_new\Images\<Batch>   (change with Browse if yours are elsewhere)
 

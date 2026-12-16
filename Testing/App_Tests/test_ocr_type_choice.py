@@ -28,9 +28,9 @@ def test_default_is_phasewise_phase_1(window):
 
 def test_phases_not_built_do_not_start(window):
     a, shown = window
-    a.phase_var.set("Phase 3")
+    a.phase_var.set("Phase 2")
     a.start()
-    assert not a.running and "Phase 3 OCR is not built yet" in shown[-1][1]
+    assert not a.running and "Phase 2 OCR is not built yet" in shown[-1][1]
     a.mode_var.set(app.MODE_ALL)
     a.mode_changed()
     assert a.chosen_ocr() == "All phases" and not a.phase_box_shown()

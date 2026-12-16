@@ -27,17 +27,17 @@ BATCH_ROWS = 4                     # batch rows visible at once in the Batches p
 FONT = "Segoe UI"
 MODE_PHASEWISE, MODE_ALL = "Phasewise OCR", "All Phases OCR"
 PHASES = ("Phase 1", "Phase 2", "Phase 3")
-AVAILABLE = ("Phase 1",)          # OCR built so far; Phase 2, Phase 3 and All phases come later
+AVAILABLE = ("Phase 1", "Phase 3")   # OCR built so far; Phase 2 and All phases come later
 HELP_TEXT = (
     "1. The INPUT folder starts empty (Browse opens C:\\Citations_new\\Images). Choose either a batch folder of TIFF\n"
     "   images (its name is the batch number), or a folder that holds several batch folders: every batch folder\n"
     "   inside is read, one after the other. The batch header image 00000000.tif is not read; it gets a blank row.\n"
     "   All data is written in capitals.\n"
     "2. The OUTPUT folder starts as C:\\Citations_new\\OCR Output. The CSV is saved inside a folder named with\n"
-    "   today's date (created if missing), e.g. C:\\Citations_new\\OCR Output\\2026-12-08\\<BatchName>.csv.\n"
+    "   today's date and then the phase (created if missing), e.g. C:\\Citations_new\\OCR Output\\2026-12-08\\Phase 1\\<BatchName>_Phase 1.csv.\n"
     "   An existing CSV is never overwritten.\n"
     "3. OCR type: Phasewise OCR (the default) reads only the fields of the phase chosen in the list. All Phases\n"
-    "   OCR reads all three phases into one CSV. At the moment only Phase 1 is built.\n"
+    "   OCR reads all three phases into one CSV. At the moment Phase 1 and Phase 3 are built.\n"
     "4. Press Start and keep the window open. Reading takes roughly 10-30 seconds per image.\n"
     "   Exit (in the left panel) closes the program.\n"
     "5. When it is finished, a time report (one line per batch) is saved next to the CSV files and can be\n"
@@ -447,7 +447,7 @@ class App:
             self.tile["total"].configure(text=str(count) if batches else "–")
         name = batches[0].name if len(batches) == 1 else "<BatchName>"
         self.output_hint.set(f"Saved as: {self.output_var.get().strip()}\\{datetime.now().strftime(cfg.DATE_FOLDER_FORMAT)}"
-                             f"\\{name}{cfg.CSV_PHASE_SUFFIX}.csv")
+                             f"\\{cfg.PHASE_FOLDER}\\{name}{cfg.CSV_PHASE_SUFFIX}.csv")
 
     def pick_input(self):
         from tkinter import filedialog
@@ -467,7 +467,7 @@ class App:
 
     def open_output(self):
         root = Path(self.output_var.get().strip() or cfg.PRODUCTION_CSV_DIR)
-        today = run_batch.dated_folder(root)
+        today = run_batch.phase_folder(root, phase=self.chosen_ocr() if self.chosen_ocr() in AVAILABLE else "Phase 1")
         open_folder(today if today.is_dir() else root)
 
     def show_help(self):
@@ -634,8 +634,8 @@ class App:
             return
         chosen = self.chosen_ocr()
         if chosen not in AVAILABLE:
-            messagebox.showinfo("Not available yet", f"{chosen} OCR is not built yet. At the moment only Phase 1 OCR "
-                                                     "is available: choose Phasewise OCR and Phase 1.", parent=self.root)
+            messagebox.showinfo("Not available yet", f"{chosen} OCR is not built yet. At the moment Phase 1 and Phase 3 OCR "
+                                                     "are available: choose Phasewise OCR and one of them.", parent=self.root)
             return
         out_dir = self.output_var.get().strip()
         if not self.input_var.get().strip() or not Path(self.input_var.get().strip()).is_dir():
@@ -666,22 +666,22 @@ class App:
             self.tile[key].configure(text=text)
         self.status.configure(text="Loading the OCR models (the first image takes longer)…", fg=MUTED)
         self.say(f"{len(batches)} batch(es), {total} images. Batches are read one by one.")
-        threading.Thread(target=self.work, args=(batches, Path(out_dir)), daemon=True).start()
+        threading.Thread(target=self.work, args=(batches, Path(out_dir), chosen), daemon=True).start()
 
-    def work(self, batches, out_dir):
+    def work(self, batches, out_dir, phase="Phase 1"):
         sys.stdout = sys.stderr = QueueWriter(self.messages)
         code = 2
         try:
             code, summaries = run_batch.execute_all(
                 batches, out_dir, progress=lambda *info: self.messages.put(("progress", info)),
                 batch_event=lambda *info: self.messages.put(("batch", info)),
-                handwriting=self.use_handwriting)
+                handwriting=self.use_handwriting, phase=phase)
             saved = None
             if summaries:
                 stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
                 try:
                     saved = time_report.write_report(
-                        run_batch.dated_folder(out_dir) / f"OCR_Time_Report_{stamp}.csv", summaries)
+                        run_batch.phase_folder(out_dir, phase=phase) / f"OCR_Time_Report_{stamp}.csv", summaries)
                 except OSError:
                     saved = None
                 self.messages.put(("report", (summaries, saved)))

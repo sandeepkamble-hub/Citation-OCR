@@ -1,0 +1,132 @@
+"""Phase 3 OCR (owner's sheet "Phase 3 field-MUMBAI", 2026-12-16): parsers, location split, officer, check boxes, rows."""
+import csv
+import sys
+from pathlib import Path
+
+import numpy as np
+
+SRC = Path(__file__).resolve().parents[2] / "Source_Code"
+sys.path[:0] = [str(SRC / sub) for sub in ("core", "ocr_engine", "field_extraction", "batch_processing", "validation")]
+import extractor  # noqa: E402
+import phase3  # noqa: E402
+import phase3_boxes  # noqa: E402
+import phase3_step  # noqa: E402
+import phases  # noqa: E402
+import run_batch  # noqa: E402
+
+
+def line(text, x, y, w=300, h=30):
+    return extractor.Line(text, [[x, y], [x + w, y], [x + w, y + h], [x, y + h]], 0.99)
+
+
+def test_twenty_fields_in_the_owners_order():
+    assert phases.PHASE3_FIELDS[0] == "ViolationCity" and phases.PHASE3_FIELDS[-1] == "AddressOfTheCourt"
+    assert len(phases.PHASE3_FIELDS) == 20
+    assert phases.PHASE3_COLUMNS[:2] == ("BatchNumber", "ImageNumber") and len(phases.PHASE3_COLUMNS) == 22
+
+
+def test_dates_are_mmddyy():
+    assert phase3.parse_date("DATE: 10/26/2026") == "102626"
+    assert phase3.parse_date("11 / 18 / 26") == "111826"
+    assert phase3.parse_date("02/30/2026") == ""           # not a real date
+    assert phase3.parse_date("nothing") == ""
+
+
+def test_time_is_12_hour_four_digits():
+    assert phase3.parse_time("AT_08:30") == "0830"
+    assert phase3.parse_time("DATE: 10/26/2026 08:30AM".split("2026")[1]) == "0830"
+    assert phase3.parse_time("13:05") == "0105"
+    assert phase3.parse_time("") == ""
+
+
+def test_location_is_split_at_the_dividers():
+    assert phase3.split_location("E 6TH ST / MATEO ST") == ("E 6TH", "ST", "MATEO", "ST")
+    assert phase3.split_location("N.SANTA MONICA BLVD AT ALPINE DR") == ("N SANTA MONI", "BL", "ALPINE", "DR")
+    assert phase3.split_location("SOUTH SR2 NORTH OF SAN FERNANDO")[:1] == ("SOUTH SR 2",)
+    assert phase3.split_location("WEST 120TH ST WILMINGTON AVE") == ("WEST 120TH", "ST", "WILMINGTON", "AV")
+    assert phase3.split_location("4500 E CARSON ST") == ("4500", "", "E CARSON", "ST")
+
+
+def test_street_type_words_and_the_twelve_character_limit():
+    street, kind = phase3.street_and_type("WEST VICTORYBOULEVARD")
+    assert (street, kind) == ("WEST VICTORY", "BL")
+    assert len(phase3.street_and_type("A VERY LONG STREET NAME INDEED")[0]) <= 12
+    assert phase3.street_and_type("SANTA FE FREEWAY")[1] == ""       # only AV BLDG BL DR PL RD ST are street types
+
+
+def test_officer_last_name_and_badge():
+    assert phase3.officer_last_name("32961 - LOCKHART. ROBERT") == "LOCKHART"
+    assert phase3.officer_last_name("Jeannette St Onge") == "STONGE"
+    assert phase3.officer_last_name("Officer Joel Givens") == "GIVENS"
+    assert phase3.officer_last_name("M.A PERLA") == "PERLA"
+    assert phase3.officer_last_name("") == ""
+    assert phase3.officer_badge("023673") == "023673"
+
+
+def test_extract_reads_date_time_location_and_defaults():
+    lines = [line("APPEAR IN COURT AT_08:30", 100, 100, 400), line("DATE: 10/26/2026", 100, 160, 300),
+             line("Date of Violation", 100, 400, 250), line("Location of Violation", 100, 800, 300),
+             line("E 6TH ST / MATEO ST", 100, 850, 400), line("City/County of Occurrence", 100, 950, 400)]
+    result = phase3.extract(lines, (2500, 3300))
+    assert result["AppearDate"].value == "102626" and result["AppearInCourtAt"].value == "0830"
+    assert (result["ViolationSt"].value, result["StreetType"].value) == ("E 6TH", "ST")
+    assert (result["ViolationCrossSt"].value, result["CrossStreetType"].value) == ("MATEO", "ST")
+    assert result["ViolationCity"].value == "CTY"            # no master list yet: never blank
+    assert result["CourtLocation"].value == "Y" and result["NightCourt"].value == "N"
+
+
+def test_missing_date_is_999999():
+    assert phase3.extract([line("Location of Violation", 100, 800)], (2500, 3300))["AppearDate"].value == "999999"
+
+
+def draw_box(gray, x, y, side=30, ticked=False):
+    gray[y:y + 3, x:x + side] = 0
+    gray[y + side - 3:y + side, x:x + side] = 0
+    gray[y:y + side, x:x + 3] = 0
+    gray[y:y + side, x + side - 3:x + side] = 0
+    if ticked:
+        for i in range(side - 12):
+            gray[y + 6 + i:y + 9 + i, x + 6 + i:x + 9 + i] = 0
+            gray[y + side - 9 - i:y + side - 6 - i, x + 6 + i:x + 9 + i] = 0
+
+
+def test_check_boxes_ticked_and_empty():
+    gray = np.full((600, 900), 255, dtype=np.uint8)
+    draw_box(gray, 60, 100, 30, ticked=False)       # appear box
+    draw_box(gray, 60, 200, 30, ticked=True)        # respond box
+    lines = [line("APPEAR IN COURT AT", 100, 100, 300, 30), line("RESPOND TO CITATION BEFORE:", 100, 200, 350, 30)]
+    results = {n: extractor.Result() for n in phases.PHASE3_FIELDS}
+    results["AppearInCourt"].value = results["RespondToCitationBefore"].value = "0"
+    phase3_boxes.fill(results, lines, gray, (900, 600))
+    assert results["AppearInCourt"].value == "0" and results["RespondToCitationBefore"].value == "1"
+    assert results["NameOfTheCourt"].value == "" and results["AddressOfTheCourt"].value == ""   # no court block on the page
+
+
+def test_header_row_has_the_owners_defaults(tmp_path):
+    row, record = phase3_step.process_image(lambda *a, **k: None, tmp_path / "00000000.TIF", "B1")
+    assert row["ViolationCity"] == "CTY" and row["AppearDate"] == "999999"
+    assert row["AppearInCourt"] == "0" and row["RespondToCitationBefore"] == "0"
+    assert record["document_type"] == "batch_header"
+
+
+def test_a_phase3_row_has_exactly_the_phase3_columns_and_is_upper_case(tmp_path):
+    def reader(path, only_needed=True):
+        assert only_needed is False                       # Phase 3 needs every line, not only the Phase 1 lines
+        cands = [{"text": "Location of Violation", "box": [[100, 800], [400, 800], [400, 830], [100, 830]],
+                  "recognition_score": 0.99},
+                 {"text": "e 6th st / mateo st", "box": [[100, 850], [500, 850], [500, 880], [100, 880]],
+                  "recognition_score": 0.99}]
+        return cands, (2500, 3300)
+
+    row, record = run_batch.process_image(reader, tmp_path / "SAMPLE_1_1.TIF", "B1", phase="Phase 3")
+    assert list(row) == list(phases.PHASE3_COLUMNS)
+    assert row["ViolationSt"] == "E 6TH" and row["ViolationCrossSt"] == "MATEO"
+    assert record["phase"] == "Phase 3"
+
+
+def test_phase3_csv_is_saved_in_its_own_folder_and_name(tmp_path):
+    folder = run_batch.phase_folder(tmp_path, phase="Phase 3")
+    assert folder.name == "Phase 3" and folder.parent.parent == tmp_path
+    assert run_batch.csv_file_name("2516SC", "Phase 3") == "2516SC_Phase 3.csv"
+    blank = run_batch.blank_row("2516SC", "00000001", "Phase 3")
+    assert list(blank) == list(phases.PHASE3_COLUMNS)

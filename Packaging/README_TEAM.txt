@@ -16,6 +16,7 @@ Use
    The batch header image 00000000.tif is not read: it only gets a row with the batch and image number.
    All data in the CSV is in capital letters.
 4. Output folder (starts as C:\Citations_new\OCR Output): press Browse only to change it.
+   The CSV is saved in OCR Output\<today's date>\Phase 1\<BatchName>_Phase 1.csv (the time report is saved beside it).
 5. Press Start (the blue button between the folder boxes and the batch counts) and keep the window open. Expect roughly 15-30 seconds per image (the first one is slower while the
    models load). The tiles, bar and table show progress; "Need a look" counts images with a warning.
 6. The CSV is saved in a folder named with the date:  <output folder>\<today's date>\<BatchName>.csv (the date folder is created if missing)

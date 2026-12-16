@@ -2,7 +2,7 @@
 
 Shared folder layout (C:\\Citations_new):
     Images\\<Batch>\\*.TIF               the batch images
-    OCR Output\\<date>\\<Batch>.csv      the OCR CSV (the newest date folder is used)
+    OCR Output\\<date>\\Phase 1\\<Batch>_Phase 1.csv      the OCR CSV (the newest date folder is used)
     QC Over\\<date>\\<Batch>_QC_Over.csv the corrected CSV (today's date folder; earlier work is continued)
     Logs\\<Batch>_<time>\\internal       the OCR details, used to mark where a value was read on the image
 """
@@ -37,7 +37,8 @@ def find_ocr_csvs(ocr_root):
         return found
     for folder in folders:
         try:
-            for csv_path in folder.glob("*.csv"):
+            # Phase 1 CSVs are in <date>\Phase 1 (owner 2026-12-16); older ones are directly in the date folder
+            for csv_path in [*folder.glob("*.csv"), *(folder / cfg.PHASE_FOLDER).glob("*.csv")]:
                 if not csv_path.stem.endswith(("_QC_Over", "_Time_Report")) and "OCR_Time_Report" not in csv_path.stem:
                     found[_plain_batch(csv_path.stem)] = (folder.name, csv_path)   # a newer folder replaces an older one
         except OSError:

@@ -186,9 +186,9 @@ class AccuracyApp:
                                                                   cfg.FINAL_OUTPUT_DIR)}
         self.batch_table.heading("qc", text="Final output file" if final else "QC Over date", anchor="w")
         self.where_label.configure(text=(
-            f"OCR CSVs:  {cfg.PRODUCTION_CSV_DIR}\\<date>        Final output:  {cfg.FINAL_OUTPUT_DIR}\\<batch>.txt "
+            f"OCR CSVs:  {cfg.PRODUCTION_CSV_DIR}\\<date>\\Phase 1        Final output:  {cfg.FINAL_OUTPUT_DIR}\\<batch>.txt "
             "(for 20261207_2506SC the file is 2506SC.txt)" if final else
-            f"OCR CSVs:  {cfg.PRODUCTION_CSV_DIR}\\<date>        QC Over CSVs:  {cfg.QC_OVER_DIR}\\<date>"))
+            f"OCR CSVs:  {cfg.PRODUCTION_CSV_DIR}\\<date>\\Phase 1        QC Over CSVs:  {cfg.QC_OVER_DIR}\\<date>"))
         self.checked_box.configure(state="disabled" if final else "normal")
         self.batch_table.delete(*self.batch_table.get_children())
         for batch, e in self.entries.items():

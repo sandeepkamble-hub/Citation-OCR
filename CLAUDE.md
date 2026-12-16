@@ -415,3 +415,21 @@ OCR pipeline, or begin large-scale coding until the owner approves.
 -   Result, exe run of batch 20261207_2506SC (101 images, 18.7 min, 11.1 s/image, 0 failed) vs Final output: every field
     95-100% (Model 98%, Year 95%, Class 97%, Hair/Date 98%). Still open: Model keying rules for number models, MERC/FRHT/
     OUTBACK/CARAVAN; Phase 2/3 field lists.
+-   OCR output folder (owner recommendation 2026-12-16): CSVs are saved per phase: `OCR Output\<date>\Phase 1\<BatchName>_Phase 1.csv`
+    (time report in the same phase folder). QC and Accuracy read `<date>\Phase 1` (and older CSVs directly in a date folder).
+    Needs a rebuild of the OCR, QC and Accuracy exes to take effect.
+
+## Owner decisions added 2026-12-16 (Phase 3)
+-   Phase 3 OCR is built (20 fields in the order of `Requirements\Phase 3\CITATION_NEW_Phase 3 field-MUMBAI.xlsx`):
+    `field_extraction\phase3.py`, `phase3_boxes.py`, `batch_processing\phase3_step.py`, `core\phases.py`. The OCR window
+    offers Phase 1 and Phase 3 (Phase 2 and All Phases: not built yet).
+-   AppearDate is `mmddyy` (`999999` when missing). ViolationCity: master list, else `CTY`. Street types are only
+    AV, BLDG, BL, DR, PL, RD, ST; street names are cut to 12 characters.
+-   Output folders (owner, 2026-12-16): `OCR Output\<date>\<phase name>\<Batch>_<phase name>.csv` (Phase 1 in `Phase 1`,
+    Phase 3 in `Phase 3`); the time report is in the same phase folder. QC and Accuracy read these folders.
+-   Master lists for ViolationCity, Area and Division: the owner will provide them later (Area, Division, Details are
+    left blank until then).
+-   Replay result against the owner's expected sheets (saved OCR text, early, tuned on the same images): CHP batch 2516SC
+    mostly 88-100% per field; test batch mostly 90-100%; ViolationCity 0% (no master list). Not a formal accuracy result.
+-   All four exes were rebuilt on 2026-12-16 (OCR, QC, Accuracy, Learning) in `C:\Citations_new\EXE\`.
+-   Handwritten extraction and the Learning Application wiring: deferred by the owner ("later").
