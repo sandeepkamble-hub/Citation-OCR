@@ -19,6 +19,7 @@ for _folder in ("core", "review_application"):
     if str(SRC / _folder) not in sys.path:
         sys.path.append(str(SRC / _folder))
 import app_config as cfg  # noqa: E402,F401
+import phases  # noqa: E402
 import qc_batches as qb  # noqa: E402
 import qc_core as qc  # noqa: E402
 
@@ -43,8 +44,11 @@ REPORT_COLUMNS = ("Batch", "Field", "ImagesCompared", "Correct", "Changed", "Fie
 
 
 # ------------------------------------------------------------------ finding the two files
-def find_qc_csvs(qc_root):
-    """{batch name: (date folder name, csv path)}: the newest date folder that holds <Batch>_QC_Over.csv."""
+def find_qc_csvs(qc_root, phase=None):
+    """{batch name: (date folder name, csv path)}: the newest date folder that holds <Batch>_QC_Over.csv.
+    Phase 1: in <QC Over>\\<date>. Another phase: in <QC Over>\\<date>\\<phase folder>."""
+    phase = phases.get(phase) if isinstance(phase, str) or phase is None else phase
+    sub = "" if phase is phases.PHASE1 else phase.folder
     found = {}
     try:
         folders = sorted((d for d in Path(qc_root).iterdir() if d.is_dir()), key=lambda d: d.name)
@@ -52,7 +56,7 @@ def find_qc_csvs(qc_root):
         return found
     for folder in folders:
         try:
-            for path in folder.glob("*_QC_Over.csv"):
+            for path in (folder / sub).glob("*_QC_Over.csv"):
                 found[path.stem[:-len("_QC_Over")]] = (folder.name, path)
         except OSError:
             continue
@@ -72,10 +76,12 @@ def find_final_files(final_root):
         return {}
 
 
-def available_pairs(ocr_root, qc_root, images_root, final_root=None):
-    """One entry per batch that has an OCR CSV and/or a QC Over CSV. `ready` = both exist.
-    Images are looked for in the images folder, and also directly under the Citations_new folder (<Batch> sub-folder)."""
-    ocr, qcs = qb.find_ocr_csvs(ocr_root), find_qc_csvs(qc_root)
+def available_pairs(ocr_root, qc_root, images_root, final_root=None, phase=None):
+    """One entry per batch that has an OCR CSV and/or a QC Over CSV of the phase. `ready` = both exist.
+    Images are looked for in the images folder, and also directly under the Citations_new folder (<Batch> sub-folder).
+    The Final output file only exists for Phase 1 (its layout is the Phase 1 layout), so `ready_final` is False otherwise."""
+    phase = phases.get(phase) if isinstance(phase, str) or phase is None else phase
+    ocr, qcs = qb.find_ocr_csvs(ocr_root, phase), find_qc_csvs(qc_root, phase)
     folders = dict(qb.find_image_folders(cfg.CITATIONS_ROOT))   # C:\Citations_new\<Batch>
     folders.update(qb.find_image_folders(images_root))      # the chosen images folder wins
     finals = find_final_files(final_root if final_root is not None else cfg.FINAL_OUTPUT_DIR)
@@ -86,7 +92,8 @@ def available_pairs(ocr_root, qc_root, images_root, final_root=None):
         entries.append({"batch": batch, "ocr": ocr_path, "ocr_date": ocr_date, "qc": qc_path, "qc_date": qc_date,
                         "images": folders.get(batch), "ready": bool(ocr_path and qc_path),
                         "final": finals.get(final_batch_name(batch).lower()),
-                        "ready_final": bool(ocr_path and finals.get(final_batch_name(batch).lower()))})
+                        "ready_final": phase is phases.PHASE1 and bool(ocr_path and finals.get(final_batch_name(batch).lower())),
+                        "phase": phase.name})
     return entries
 
 
@@ -208,7 +215,7 @@ def load_pair(entry, only_checked=False, mode="qc"):
         if reviewed is None:
             raise qc.QcError(f"Batch {entry['batch']}: there is no QC progress file, so 'only checked images' "
                              "cannot be used.")
-    return compare_batch(entry["batch"], ocr_rows, qc_rows, reviewed)
+    return compare_batch(entry["batch"], ocr_rows, qc_rows, reviewed, fields=tuple(ocr_rows[0])[2:])   # the phase's own fields
 
 
 # ------------------------------------------------------------------ accuracy

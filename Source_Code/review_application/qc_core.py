@@ -11,8 +11,14 @@ from datetime import datetime
 from pathlib import Path
 
 import app_config as cfg
+import phases
 
-EDITABLE = tuple(cfg.COLUMNS[2:])          # the 21 fields a reviewer may correct
+EDITABLE = tuple(cfg.COLUMNS[2:])          # the 21 Phase 1 fields a reviewer may correct
+
+
+def fields_of(phase):
+    """The fields a reviewer may correct in a phase (a Phase object or its name): the CSV columns after the two ids."""
+    return tuple((phases.get(phase) if isinstance(phase, str) else phase).columns[2:])
 IMAGE_SUFFIXES = (".tif", ".tiff")
 
 
@@ -22,13 +28,16 @@ class QcError(Exception):
 
 # ------------------------------------------------------------------ files
 def load_ocr_csv(path):
-    """The rows of an OCR CSV (list of dicts). Refuses a file that is not in the approved 23-column format."""
+    """The rows of an OCR CSV (list of dicts). Refuses a file that is not in the approved column format of a phase
+    (Phase 1: 23 columns, Phase 3: 22 columns); the rows keep the columns of the file."""
     try:
         with open(path, newline="", encoding="utf-8-sig") as handle:
             reader = csv.DictReader(handle)
-            if tuple(reader.fieldnames or ()) != tuple(cfg.COLUMNS):
-                raise QcError("This CSV does not have the approved 23 columns, so it cannot be reviewed here.")
-            rows = [{name: row.get(name) or "" for name in cfg.COLUMNS} for row in reader]
+            header = tuple(reader.fieldnames or ())
+            if not any(header == tuple(p.columns) for p in phases.BY_NAME.values()):
+                raise QcError("This CSV does not have the approved columns of a phase (Phase 1: 23, Phase 3: 22), "
+                              "so it cannot be reviewed here.")
+            rows = [{name: row.get(name) or "" for name in header} for row in reader]
     except OSError as error:
         raise QcError(f"The CSV file could not be read ({type(error).__name__}).") from None
     if not rows:
@@ -88,13 +97,14 @@ def _write_atomic(path, header, rows):
 
 
 def diff_rows(ocr_rows, qc_rows):
+    fields = tuple(ocr_rows[0])[2:] if ocr_rows else EDITABLE      # the fields of the file's own phase
     return [(o["ImageNumber"], name, o[name], q[name])
-            for o, q in zip(ocr_rows, qc_rows) for name in EDITABLE if o[name] != q[name]]
+            for o, q in zip(ocr_rows, qc_rows) for name in fields if o[name] != q[name]]
 
 
 def save_qc(qc_csv, changes_csv, ocr_rows, qc_rows):
     """Writes the QC CSV (all rows) and the change list. Returns the number of changed values."""
-    _write_atomic(qc_csv, cfg.COLUMNS, qc_rows)
+    _write_atomic(qc_csv, tuple(ocr_rows[0]) if ocr_rows else cfg.COLUMNS, qc_rows)
     changes = diff_rows(ocr_rows, qc_rows)
     _write_atomic(changes_csv, ("ImageNumber", "Field", "OCRValue", "QCValue"),
                   [dict(zip(("ImageNumber", "Field", "OCRValue", "QCValue"), c)) for c in changes])

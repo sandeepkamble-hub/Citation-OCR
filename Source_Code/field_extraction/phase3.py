@@ -15,6 +15,7 @@ from datetime import date
 
 import extractor
 import normalization as norm
+import phase3_lists
 import section
 from extractor import Line, Result
 
@@ -181,8 +182,9 @@ def _result(value, raw=(), found=True, reason=""):
     return Result(value, reason if not value else "", [r for r in raw if r], found)
 
 
-def extract(lines, page_size, gray=None, master_city=None):
-    """{field: Result} for the 20 Phase 3 fields. gray = the page as a grey array (for check boxes and the signature)."""
+def extract(lines, page_size, gray=None, master_city=phase3_lists.city_code):
+    """{field: Result} for the 20 Phase 3 fields. gray = the page as a grey array (for check boxes and the signature).
+    master_city(text) -> ViolationCity code or "" (the Phase 3 master list); None = no lists: city CTY, Area blank."""
     width, height = page_size
     results = {name: Result() for name in _FIELDS}
     clean = [l for l in lines if l.text.strip()]
@@ -244,9 +246,13 @@ def extract(lines, page_size, gray=None, master_city=None):
                 city = re.sub(r"[^A-Z]", "", text.split("/")[0].upper())
             if city:
                 break
-    if not city and master_city:
-        for o in clean:
-            city = city or master_city(o.text)
+        if not city and master_city:     # the city printed at the end of the location line
+            for o in _below(clean, city_caption, 1.6):
+                city = city or phase3_lists.city_in_text(o.text)
+    if not city and master_city:         # not in the bottom block: the header at the top ("City of Beverly Hills")
+        for o in sorted((l for l in clean if l.top < 0.30 * height and re.search(r"\bcity\s+of\b", l.text, re.I)),
+                        key=lambda l: (l.top, l.left)):
+            city = city or phase3_lists.city_in_text(o.text)
     results["ViolationCity"] = Result(city or CITY_DEFAULT, "" if city else "city_not_found")
 
     # --- officer and serial number (the value is on the line above its caption; some forms print it below)
@@ -287,6 +293,24 @@ def extract(lines, page_size, gray=None, master_city=None):
                 break
     if badge:
         results["OfficerBadge"] = _result(badge, [text, badge_text], True, "no_value")
+
+    if master_city and (results["OfficerLastName"].value or results["OfficerBadge"].value):
+        name, badge = phase3_lists.correct_officer(results["OfficerLastName"].value, results["OfficerBadge"].value)
+        for field, new in (("OfficerLastName", name), ("OfficerBadge", badge)):
+            if new != results[field].value:
+                results[field].raw.append("list:" + results[field].value)
+                results[field].value = new
+
+    # --- area: the master list's code of the area name printed after "Area of Occurrence"
+    if master_city:
+        for caption in sorted((l for l in clean if re.search(r"area\s*of\s*occ|^\s*area\s*$", l.text, re.I)),
+                              key=lambda l: (l.top, l.left)):
+            code = ""
+            for o in [*extractor._beside(clean, caption), *_below(clean, caption, 1.6)]:
+                code = code or phase3_lists.area_code(o.text)
+            if code:
+                results["Area"] = Result(code, "", [caption.text], True)
+                break
 
     # --- fixed values from the owner's sheet
     results["CourtLocation"] = Result("Y")

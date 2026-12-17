@@ -20,3 +20,6 @@ __pycache__/
 *.onnx
 *.safetensors
 *.bak.json
+
+# officer names and badge numbers (from the Phase 3 master list): never pushed
+Source_Code/core/phase3_codes.json

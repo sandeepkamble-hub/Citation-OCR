@@ -57,7 +57,7 @@ def process_image(read_tiff, path, batch, min_score=extractor.MIN_SCORE):
     record = {"image": Path(path).name, "document_type": cfg.DOCUMENT_TYPE_DEFAULT, "status": "ok", "citation_log": "",
               "warnings": [], "fields": {}, "raw_ocr": [], "phase": "Phase 3"}
     try:
-        candidates, page, *extra = read_tiff(path, only_needed=False)   # every line: Phase 3 is below the Phase 1 section
+        candidates, page, *extra = read_tiff(path, only_needed="phase3")   # the top strip and the bottom block only
         if extra and extra[0].get("split"):
             record["page_split"] = extra[0]
         record["raw_ocr"] = candidates
@@ -70,7 +70,7 @@ def process_image(read_tiff, path, batch, min_score=extractor.MIN_SCORE):
         except Exception:
             gray = None
             record["warnings"].append("page image not available: check boxes and signature use their defaults")
-        results = phase3.extract(lines, page, gray, master_city=None)
+        results = phase3.extract(lines, page, gray)
         recognize = getattr(getattr(read_tiff, "__self__", None), "recognize", None)
         if gray is not None and recognize is not None:
             _reread_time(results, lines, gray, recognize, record)

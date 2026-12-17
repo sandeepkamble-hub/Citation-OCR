@@ -14,6 +14,7 @@ sys.dont_write_bytecode = True
 SRC = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(SRC / "core"), str(SRC / "review_application")]
 import app_config as cfg  # noqa: E402
+import phases  # noqa: E402
 import qc_batches as qb  # noqa: E402
 import qc_core as qc  # noqa: E402
 
@@ -21,8 +22,12 @@ INK, MUTED, LINE, BG, WHITE, PANEL = "#1f2328", "#6b7480", "#dcdfe4", "#efede6",
 BLUE, DARK_BLUE, GREEN, ORANGE, RED = "#1769e0", "#0b2e6f", "#16a34a", "#c2410c", "#d0342c"
 BORDER = "#8b95a3"
 FONT, MONO = "Segoe UI", "Consolas"
-# Field order as in "Revised-CITATION_NEW_Phase 1 field-MUMBAI" (Sr No 1-21), three per row.
-LAYOUT = tuple(tuple(qc.EDITABLE[i:i + 3]) for i in range(0, 21, 3))
+# Field order as in the owner's field sheet of the phase (Phase 1: Sr No 1-21; Phase 3: 20 fields), three per row.
+def layout_of(fields):
+    return tuple(tuple(fields[i:i + 3]) for i in range(0, len(fields), 3))
+
+
+LAYOUT = layout_of(qc.EDITABLE)
 SHORTCUTS = (
     "Ctrl + S\tSave and go to the next page",
     "Save button\tSave this page and stay on it",
@@ -39,6 +44,7 @@ SHORTCUTS = (
     "Exit\tSave and close the program",
 )
 assert len(set(qc.EDITABLE)) == len(qc.EDITABLE) == 21
+assert len(qc.fields_of(phases.PHASE3)) == 20
 
 
 def resource(name):
@@ -201,6 +207,8 @@ class QcApp:
         self.pos, self.dirty, self.layout, self.tree_visible = 0, False, "side", True
         self.images_var = tk.StringVar(value=str(cfg.IMAGES_DIR))
         self.ocr_root, self.qc_root = cfg.PRODUCTION_CSV_DIR, cfg.QC_OVER_DIR   # fixed places (C:\\Citations_new)
+        self.phase_var = tk.StringVar(value=phases.PHASE1.name)    # the phase being checked (owner 2026-12-17)
+        self.fields = qc.EDITABLE                                # its fields (set again from the CSV when a batch is opened)
         self.entries, self.queue, self.queue_pos, self.note_prefix = {}, [], 0, ""
         self.details_dir, self.boxes, self.focus_field, self.hover_field = None, {}, None, None
         self.value_vars, self.parts, self.verified, self.state = {}, {}, {}, {}
@@ -260,6 +268,13 @@ class QcApp:
                   font=(FONT, 10)).pack(side="left", padx=(6, 0))
         tk.Button(line, text="Refresh", command=self.refresh_batches, bg=WHITE, relief="solid", bd=1, padx=10,
                   font=(FONT, 10)).pack(side="left", padx=(6, 0))
+        phase_row = tk.Frame(body, bg=WHITE)
+        phase_row.pack(fill="x", pady=(6, 0))
+        tk.Label(phase_row, text="Phase to check", font=(FONT, 10, "bold"), bg=WHITE, fg=INK).pack(side="left")
+        phase_box = ttk.Combobox(phase_row, textvariable=self.phase_var, values=list(phases.BY_NAME), state="readonly",
+                                 width=10, font=(FONT, 10))
+        phase_box.pack(side="left", padx=(8, 0))
+        phase_box.bind("<<ComboboxSelected>>", lambda _e: self.refresh_batches())
         self.where_label = tk.Label(body, text="", font=(FONT, 9), bg=WHITE, fg=MUTED, justify="left", anchor="w")
         self.where_label.pack(anchor="w", pady=(2, 6))
         tk.Label(body, text="Batches  (select one or more: they are opened one after the other)",
@@ -297,8 +312,9 @@ class QcApp:
 
     def refresh_batches(self):
         """List the batches that have an OCR CSV and/or an image folder, with their QC status."""
+        phase = phases.get(self.phase_var.get())
         self.entries = {e["batch"]: e for e in qb.available_batches(self.ocr_root, Path(self.images_var.get().strip()),
-                                                                     self.qc_root)}
+                                                                     self.qc_root, phase)}
         self.batch_table.delete(*self.batch_table.get_children())
         for batch, e in self.entries.items():
             status = e["status"] if e["csv"] else "No OCR CSV found"
@@ -307,8 +323,9 @@ class QcApp:
             self.batch_table.insert("", "end", iid=batch, tags=() if e["ready"] else ("missing",),
                                     values=(batch, e["date"] or "–", "Found" if e["images"] else "Not found", status))
         today = datetime.now().strftime(cfg.DATE_FOLDER_FORMAT)
-        self.where_label.configure(text=f"OCR CSV files are searched in:  {self.ocr_root}\n"
-                                        f"Corrected files are saved in:  {self.qc_root}\\{today}")
+        sub = "" if phase is phases.PHASE1 else "\\" + phase.folder
+        self.where_label.configure(text=f"{phase.name} OCR CSV files are searched in:  {self.ocr_root}\\<date>\\{phase.folder}\n"
+                                        f"Corrected files are saved in:  {self.qc_root}\\{today}{sub}")
         self.setup_message.configure(text="" if self.entries else "No batches found. Check the images folder.")
 
     def select_all(self):
@@ -340,7 +357,7 @@ class QcApp:
     def open_queue_item(self):
         entry = self.queue[self.queue_pos]
         try:
-            self.load(str(entry["csv"]), str(entry["images"]), str(qb.qc_dir_for(self.qc_root, entry["batch"])))
+            self.load(str(entry["csv"]), str(entry["images"]), str(qb.qc_dir_for(self.qc_root, entry["batch"], phase=self.phase_var.get())))
         except qc.QcError as error:
             self.setup_message.configure(text=str(error))
 
@@ -353,6 +370,7 @@ class QcApp:
         if not qc_dir:
             raise qc.QcError("The QC Over folder is not set.")
         ocr_rows = qc.load_ocr_csv(csv_path)
+        self.fields = tuple(ocr_rows[0])[2:]              # the fields of this CSV's phase
         index = qc.image_index(images_dir)
         batch = qc.batch_name(ocr_rows, csv_path)
         qc_csv, changes_csv, progress_csv = qc.qc_paths(qc_dir, batch)
@@ -362,14 +380,14 @@ class QcApp:
         self.qc_csv, self.changes_csv, self.progress_csv = qc_csv, changes_csv, progress_csv
         names = [r["ImageNumber"] for r in ocr_rows]
         for r in ocr_rows:                       # all data in upper case (in memory only; the OCR CSV file is not changed)
-            for f in qc.EDITABLE:
+            for f in self.fields:
                 r[f] = r[f].upper()
         self.rows, resumed = qc.start_rows(ocr_rows, qc_csv)
         for r in self.rows:
-            for f in qc.EDITABLE:
+            for f in self.fields:
                 r[f] = r[f].upper()
         self.state = qc.load_progress(progress_csv, names)
-        self.verified = {i: set(qc.EDITABLE) if self.state[n]["reviewed"] else set() for i, n in enumerate(names)}
+        self.verified = {i: set(self.fields) if self.state[n]["reviewed"] else set() for i, n in enumerate(names)}
         self.dirty, self.pos = False, 0
         self.details_dir = qb.find_details_dir(cfg.LOG_DIR, batch) if details_dir == "auto" else details_dir
         self.boxes, self.focus_field, self.hover_field = {}, None, None
@@ -523,7 +541,7 @@ class QcApp:
         self.value_vars, self.parts = {}, {}
         for column in range(3):
             inner.columnconfigure(column, weight=1, uniform="field")
-        for r, row in enumerate(LAYOUT):
+        for r, row in enumerate(layout_of(self.fields)):
             for c, field in enumerate(row):
                 self._field_widget(inner, field).grid(row=r, column=c, sticky="we", padx=10, pady=(10, 4))
 
@@ -559,7 +577,7 @@ class QcApp:
     def record_mark(self, i):
         name = self.rows[i]["ImageNumber"]
         reviewed = self.state[name]["reviewed"]
-        changed = any(self.rows[i][f] != self.ocr_rows[i][f] for f in qc.EDITABLE)
+        changed = any(self.rows[i][f] != self.ocr_rows[i][f] for f in self.fields)
         marks = ("✓" if reviewed else "") + ("✎" if changed else "")
         tags = (("reviewed",) if reviewed else ()) + (("changed",) if changed else ())
         return name, marks, tags
@@ -651,7 +669,7 @@ class QcApp:
         self.pos = index
         row = self.rows[index]
         self._loading = True
-        for field in qc.EDITABLE:
+        for field in self.fields:
             self.value_vars[field].set(row[field])
         self._loading = False
         name = row["ImageNumber"]
@@ -664,7 +682,7 @@ class QcApp:
                                   state="normal" if index < len(self.rows) - 1 else "disabled")
         self.viewer.show(found)
         details = qb.load_details(self.details_dir, name)
-        self.boxes = {f: r for f in qc.EDITABLE if (r := qb.field_rectangles(details, f, self.ocr_rows[index][f]))}
+        self.boxes = {f: r for f in self.fields if (r := qb.field_rectangles(details, f, self.ocr_rows[index][f]))}
         self.annotate()
         self.refresh_all()
         if self.tree.selection() != (f"r{index}",):
@@ -702,7 +720,7 @@ class QcApp:
             parts["was"].pack_forget()
 
     def refresh_all(self):
-        for field in qc.EDITABLE:
+        for field in self.fields:
             self.style_field(field)
         self.refresh_footer()
         self.refresh_tree(self.pos)
@@ -710,7 +728,7 @@ class QcApp:
 
     def refresh_footer(self):
         row = self.rows[self.pos]
-        corrected = sum(row[f] != self.ocr_rows[self.pos][f] for f in qc.EDITABLE)
+        corrected = sum(row[f] != self.ocr_rows[self.pos][f] for f in self.fields)
         text = "Page checked" if self.state[row["ImageNumber"]]["reviewed"] else "Not checked yet"
         self.verified_label.configure(text=text + (f"     {corrected} corrected" if corrected else ""))
 
@@ -741,7 +759,7 @@ class QcApp:
         if self.rows is None:
             return
         name = self.rows[self.pos]["ImageNumber"]
-        self.verified[self.pos] = set(qc.EDITABLE)
+        self.verified[self.pos] = set(self.fields)
         self.state[name].update(reviewed=True, at=f"{datetime.now():%Y-%m-%d %H:%M:%S}")
         self.dirty = True
         if not self.save():

@@ -111,7 +111,7 @@ def test_header_row_has_the_owners_defaults(tmp_path):
 
 def test_a_phase3_row_has_exactly_the_phase3_columns_and_is_upper_case(tmp_path):
     def reader(path, only_needed=True):
-        assert only_needed is False                       # Phase 3 needs every line, not only the Phase 1 lines
+        assert only_needed == "phase3"                     # the top strip and the bottom block, not only the Phase 1 lines
         cands = [{"text": "Location of Violation", "box": [[100, 800], [400, 800], [400, 830], [100, 830]],
                   "recognition_score": 0.99},
                  {"text": "e 6th st / mateo st", "box": [[100, 850], [500, 850], [500, 880], [100, 880]],
@@ -130,3 +130,96 @@ def test_phase3_csv_is_saved_in_its_own_folder_and_name(tmp_path):
     assert run_batch.csv_file_name("2516SC", "Phase 3") == "2516SC_Phase 3.csv"
     blank = run_batch.blank_row("2516SC", "00000001", "Phase 3")
     assert list(blank) == list(phases.PHASE3_COLUMNS)
+
+
+# ---------------------------------------------------------------- master lists (owner's valid code list, 2026-12-17)
+import phase3_lists  # noqa: E402
+
+VALID = {"cities": {"Los Angeles": "LA", "Long Beach": "LB", "Torrance": "TOR", "Culver City": "CC",
+                    "Beverly Hills": "BH", "Compton": "COM"},
+         "spellings": {"LA CO": "LA"}, "areas": {"CENTRAL": "01", "HOLLENBECK": "04"},
+         "officers": [["JIMENEZ", "21122"], ["GRIGORIAN", "1234"]]}
+
+
+def test_city_code_from_the_printed_city():
+    code = lambda text, **kw: phase3_lists.city_code(text, VALID, **kw)  # noqa: E731
+    assert code("Compton") == "COM" and code("COMPTON") == "COM"
+    assert code("Torrance/Los Angeles") == "TOR" and code("CULVER CITY/LOS ANGELES") == "CC"
+    assert code("LüNG BEüCH / LOS ANGELES") == "LB"      # first name two letters off still wins over the county
+    assert code("LOS ANGELES") == "LA" and code("Unknown Place/Los Angeles") == "LA"
+    assert code("Nowhere") == "" and code("") == ""
+    assert code("LONG BEQCH", strict=True) == ""                   # strict = no misread letters allowed
+
+
+def test_city_at_the_end_of_a_line_or_after_city_of():
+    assert phase3_lists.city_in_text("EAST I-10 WEST OF ALAMEDA LOS AngeleS", VALID) == "LA"
+    assert phase3_lists.city_in_text("City of Beverly Hills", VALID) == "BH"
+    assert phase3_lists.city_in_text("EAST I-10 WEST OF ALAMEDA", VALID) == ""
+
+
+def test_area_code_and_officer_correction():
+    assert phase3_lists.area_code("CENTRAL", VALID) == "01" and phase3_lists.area_code("01", VALID) == "01"
+    assert phase3_lists.area_code("530", VALID) == ""                # a CHP beat number is not an area name
+    assert phase3_lists.correct_officer("GRJIMENEZ", "21122", VALID) == ("JIMENEZ", "21122")
+    assert phase3_lists.correct_officer("GRIGORYAN", "1234", VALID) == ("GRIGORYAN", "1234")   # a printed spelling is never replaced
+    assert phase3_lists.correct_officer("PERLA", "023673", VALID) == ("PERLA", "023673")
+    assert phase3_lists.correct_officer("", "21122", VALID) == ("", "21122")
+
+
+def test_extract_uses_the_city_list_and_keeps_cty_without_one():
+    lines = [line("Location of Violation", 50, 100), line("MAIN ST", 50, 140),
+             line("City/County of Occurrence", 800, 100, 400), line("Compton", 800, 140)]
+    phase3_lists._cache["lists"] = VALID
+    try:
+        assert phase3.extract(lines, (1300, 900))["ViolationCity"].value == "COM"
+        assert phase3.extract(lines, (1300, 900), master_city=None)["ViolationCity"].value == "CTY"
+    finally:
+        phase3_lists._cache.clear()
+
+
+# ---------------------------------------------------------------- phase-wise QC and accuracy (owner, 2026-12-17)
+def _phase3_csv(path, batch, rows):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", newline="", encoding="utf-8-sig") as handle:
+        writer = csv.DictWriter(handle, fieldnames=phases.PHASE3_COLUMNS)
+        writer.writeheader()
+        for n, extra in enumerate(rows, 1):
+            row = {c: "" for c in phases.PHASE3_COLUMNS}
+            row.update(BatchNumber=batch, ImageNumber=f"S_{n}", ViolationCity="CTY", AppearDate="999999", **extra)
+            writer.writerow(row)
+
+
+def test_qc_and_accuracy_work_phase_wise(tmp_path):
+    sys.path.insert(0, str(SRC / "accuracy_analysis"))
+    sys.path.insert(0, str(SRC / "review_application"))
+    import accuracy_core as ac
+    import qc_batches as qb
+    import qc_core as qc
+    ocr, qcroot = tmp_path / "ocr", tmp_path / "qc"
+    # Phase 3 CSV in <date>\Phase 3; a Phase 1 CSV of the same batch in <date>\Phase 1
+    _phase3_csv(ocr / "2026-12-17" / "Phase 3" / "B1_Phase 3.csv", "B1", [{"ViolationSt": "MAIN"}, {"ViolationSt": "ELM"}])
+    (ocr / "2026-12-17" / "Phase 1").mkdir(parents=True)
+    import shutil
+    shutil.copy(ocr / "2026-12-17" / "Phase 3" / "B1_Phase 3.csv", ocr / "2026-12-17" / "Phase 1" / "B1_Phase 1.csv")
+    assert set(qb.find_ocr_csvs(ocr, "Phase 3")) == {"B1"}
+    assert qb.find_ocr_csvs(ocr, "Phase 3")["B1"][1].parent.name == "Phase 3"
+    assert qb.find_ocr_csvs(ocr)["B1"][1].parent.name == "Phase 1"          # Phase 1 is still the default
+    assert qb.qc_dir_for(qcroot, "B1", today=__import__("datetime").datetime(2026, 12, 17), phase="Phase 3") == \
+        qcroot / "2026-12-17" / "Phase 3"
+    assert qb.qc_dir_for(qcroot, "B1", today=__import__("datetime").datetime(2026, 12, 17)) == qcroot / "2026-12-17"
+    # the Phase 3 file is read with its own 20 fields, and saved back with 22 columns
+    rows = qc.load_ocr_csv(ocr / "2026-12-17" / "Phase 3" / "B1_Phase 3.csv")
+    assert tuple(rows[0]) == phases.PHASE3_COLUMNS and qc.fields_of("Phase 3") == phases.PHASE3_FIELDS
+    corrected = [dict(r) for r in rows]
+    corrected[1]["ViolationSt"], corrected[0]["Area"] = "ELM", "01"
+    folder = qb.qc_dir_for(qcroot, "B1", phase="Phase 3")
+    qc_csv, changes_csv, _ = qc.qc_paths(folder, "B1")
+    assert qc.save_qc(qc_csv, changes_csv, rows, corrected) == 1                 # only Area changed
+    assert tuple(qc.load_ocr_csv(qc_csv)[0]) == phases.PHASE3_COLUMNS
+    # accuracy: found only in the Phase 3 folders, compared on the 20 fields
+    pairs = {e["batch"]: e for e in ac.available_pairs(ocr, qcroot, tmp_path, final_root=tmp_path, phase="Phase 3")}
+    assert pairs["B1"]["ready"] and not pairs["B1"]["ready_final"]              # no Final output file layout for Phase 3
+    assert not any(e["ready"] for e in ac.available_pairs(ocr, qcroot, tmp_path, final_root=tmp_path))   # Phase 1: no QC file yet
+    result = ac.load_pair(pairs["B1"])
+    stats = {s["field"]: s for s in ac.field_stats(result["pairs"])}
+    assert len(stats) == 20 and stats["Area"]["changed"] == 1 and stats["ViolationSt"]["changed"] == 0

@@ -12,6 +12,7 @@ from datetime import datetime
 from pathlib import Path
 
 import app_config as cfg
+import phases
 import qc_core as qc
 
 DATE_FOLDER = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -21,14 +22,16 @@ def natural_key(name):
     return [int(p) if p.isdigit() else p.lower() for p in re.split(r"(\d+)", name)]
 
 
-def _plain_batch(stem):
+def _plain_batch(stem, suffix=None):
     """20261207_2506SC_Phase 1 -> 20261207_2506SC (the OCR CSV name carries the phase, the batch name does not)."""
-    suffix = cfg.CSV_PHASE_SUFFIX
+    suffix = suffix or cfg.CSV_PHASE_SUFFIX
     return stem[:-len(suffix)] if stem.lower().endswith(suffix.lower()) else stem
 
 
-def find_ocr_csvs(ocr_root):
-    """{batch name: (date folder name, csv path)}: the newest date folder that holds <Batch>.csv."""
+def find_ocr_csvs(ocr_root, phase=None):
+    """{batch name: (date folder name, csv path)}: the newest date folder that holds the batch's CSV of the phase.
+    Phase 1 (the default) also finds older CSVs directly in a date folder; another phase only <date>\\<phase folder>."""
+    phase = phases.get(phase) if isinstance(phase, str) or phase is None else phase
     found = {}
     root = Path(ocr_root)
     try:
@@ -38,9 +41,11 @@ def find_ocr_csvs(ocr_root):
     for folder in folders:
         try:
             # Phase 1 CSVs are in <date>\Phase 1 (owner 2026-12-16); older ones are directly in the date folder
-            for csv_path in [*folder.glob("*.csv"), *(folder / cfg.PHASE_FOLDER).glob("*.csv")]:
+            own = [*folder.glob("*.csv"), *(folder / phase.folder).glob("*.csv")] if phase is phases.PHASE1 \
+                else list((folder / phase.folder).glob("*.csv"))
+            for csv_path in own:
                 if not csv_path.stem.endswith(("_QC_Over", "_Time_Report")) and "OCR_Time_Report" not in csv_path.stem:
-                    found[_plain_batch(csv_path.stem)] = (folder.name, csv_path)   # a newer folder replaces an older one
+                    found[_plain_batch(csv_path.stem, phase.suffix)] = (folder.name, csv_path)   # a newer folder replaces an older one
         except OSError:
             continue
     return found
@@ -61,22 +66,26 @@ def find_image_folders(images_root):
     return found
 
 
-def qc_dir_for(qc_root, batch, today=None):
-    """Where this batch's QC files go: the date folder of earlier QC work on it, else today's date folder."""
+def qc_dir_for(qc_root, batch, today=None, phase=None):
+    """Where this batch's QC files go: the date folder of earlier QC work on it, else today's date folder.
+    Phase 1: <QC Over>\\<date>. Another phase: <QC Over>\\<date>\\<phase folder> (its own files, so a batch can be
+    checked in each phase without one overwriting the other)."""
+    phase = phases.get(phase) if isinstance(phase, str) or phase is None else phase
+    sub = "" if phase is phases.PHASE1 else phase.folder
     root = Path(qc_root)
     try:
         for folder in sorted((d for d in root.iterdir() if d.is_dir() and DATE_FOLDER.match(d.name)),
                              key=lambda d: d.name, reverse=True):
-            if qc.qc_paths(folder, batch)[0].is_file():
-                return folder
+            if qc.qc_paths(folder / sub, batch)[0].is_file():
+                return folder / sub
     except OSError:
         pass
-    return root / (today or datetime.now()).strftime("%Y-%m-%d")
+    return root / (today or datetime.now()).strftime("%Y-%m-%d") / sub
 
 
-def qc_status(qc_root, batch):
+def qc_status(qc_root, batch, phase=None):
     """'Not started', 'In progress (n of N checked)' or 'Done'."""
-    folder = qc_dir_for(qc_root, batch)
+    folder = qc_dir_for(qc_root, batch, phase=phase)
     progress = qc.qc_paths(folder, batch)[2]
     if not qc.qc_paths(folder, batch)[0].is_file():
         return "Not started"
@@ -90,16 +99,16 @@ def qc_status(qc_root, batch):
     return "Done" if rows and done >= len(rows) else f"In progress ({done} of {len(rows)} checked)"
 
 
-def available_batches(ocr_root, images_root, qc_root):
-    """One entry per batch that has an OCR CSV or an image folder, in serial order. `ready` = both exist."""
-    csvs, folders = find_ocr_csvs(ocr_root), find_image_folders(images_root)
+def available_batches(ocr_root, images_root, qc_root, phase=None):
+    """One entry per batch that has an OCR CSV (of the phase) or an image folder, in serial order. `ready` = both exist."""
+    csvs, folders = find_ocr_csvs(ocr_root, phase), find_image_folders(images_root)
     entries = []
     for batch in sorted(set(csvs) | set(folders), key=natural_key):
         csv_date, csv_path = csvs.get(batch, ("", None))
         images = folders.get(batch)
         entries.append({"batch": batch, "csv": csv_path, "date": csv_date, "images": images,
                         "ready": bool(csv_path and images),
-                        "status": qc_status(qc_root, batch) if csv_path else ""})
+                        "status": qc_status(qc_root, batch, phase) if csv_path else ""})
     return entries
 
 

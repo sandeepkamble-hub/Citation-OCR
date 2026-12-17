@@ -13,8 +13,8 @@ New-Item -ItemType Directory -Force $out, $work | Out-Null
   --paths "$src\batch_processing" --paths "$src\image_processing" --paths "$root\Testing\Evaluation\Phase1b\src" `
   --hidden-import app_config --hidden-import engine --hidden-import run_batch --hidden-import csv_writer `
   --hidden-import checks --hidden-import section --hidden-import extractor --hidden-import captions --hidden-import normalization `
-  --hidden-import line_budget --hidden-import page_split --hidden-import chp_layout --hidden-import checkbox --hidden-import code_lists --hidden-import cell_reread --hidden-import openpyxl --hidden-import field_scoring --hidden-import PIL.ImageTk `
-  --add-data "$src\batch_processing\assets;assets" --add-data "$src\core\valid_codes.json;." `
+  --hidden-import line_budget --hidden-import page_split --hidden-import chp_layout --hidden-import checkbox --hidden-import code_lists --hidden-import cell_reread --hidden-import phase3_lists --hidden-import phase3_regions --hidden-import phase3 --hidden-import phase3_boxes --hidden-import phase3_step --hidden-import phases --hidden-import openpyxl --hidden-import field_scoring --hidden-import PIL.ImageTk `
+  --add-data "$src\batch_processing\assets;assets" --add-data "$src\core\valid_codes.json;." --add-data "$src\core\phase3_codes.json;." `
   --exclude-module torch --exclude-module transformers --exclude-module sentencepiece `
   --collect-all rapidocr --copy-metadata rapidocr --copy-metadata onnxruntime `
   "$src\batch_processing\citation_ocr_app.py"

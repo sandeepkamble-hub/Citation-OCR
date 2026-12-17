@@ -13,6 +13,7 @@ sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 import accuracy_core as ac  # noqa: E402  (also puts the core and review_application folders on the path)
 import app_config as cfg  # noqa: E402
+import phases  # noqa: E402
 import qc_core as qc  # noqa: E402
 from qc_app import Viewer  # noqa: E402
 
@@ -74,8 +75,10 @@ class AccuracyApp:
         self.images_var = tk.StringVar(value=str(cfg.IMAGES_DIR))
         self.only_changed = tk.BooleanVar(value=False)
         self.only_checked = tk.BooleanVar(value=False)
+        self.phase_var = tk.StringVar(value=phases.PHASE1.name)    # the phase to analyse (owner 2026-12-17)
         self.mode_var = tk.StringVar(value="qc")      # "final" = compare with the Final output, "qc" = with the QC'd data
         self.mode = "qc"
+        self.ticked, self.all_var = set(), tk.BooleanVar(value=False)   # batches with a tick in the list
         self.entries, self.pairs, self.stats_by_batch, self.total_stats, self.image_folders = {}, [], {}, [], {}
         self.shown, self.review_frame, self.index_cache = [], None, {}
         style = ttk.Style()
@@ -131,18 +134,28 @@ class AccuracyApp:
         self.where_label = tk.Label(body, text="", font=(FONT, 9), bg=WHITE, fg=MUTED, justify="left", anchor="w",
                                     wraplength=720)
         self.where_label.pack(anchor="w", pady=(2, 6))
+        phase_row = tk.Frame(body, bg=WHITE)
+        phase_row.pack(fill="x", pady=(0, 6))
+        tk.Label(phase_row, text="Phase to analyse", font=(FONT, 10, "bold"), bg=WHITE, fg=INK).pack(side="left")
+        phase_box = ttk.Combobox(phase_row, textvariable=self.phase_var, values=list(phases.BY_NAME), state="readonly",
+                                 width=10, font=(FONT, 10))
+        phase_box.pack(side="left", padx=(8, 0))
+        phase_box.bind("<<ComboboxSelected>>", lambda _e: self.refresh_batches())
         tk.Label(body, text="Compare the OCR output with", font=(FONT, 10, "bold"), bg=WHITE, fg=INK).pack(anchor="w")
+        self.mode_buttons = {}
         for value, text in (("final", "1.  Accuracy comparing to Final output"),
                             ("qc", "2.  Accuracy comparing to OCR QC'd data")):
-            tk.Radiobutton(body, text=text, variable=self.mode_var, value=value, command=self.refresh_batches,
-                           bg=WHITE, font=(FONT, 10), anchor="w", activebackground=WHITE).pack(anchor="w")
-        tk.Label(body, text="Batches  (select one or more: they are added together)", font=(FONT, 10, "bold"),
+            self.mode_buttons[value] = tk.Radiobutton(body, text=text, variable=self.mode_var, value=value,
+                                                      command=self.refresh_batches, bg=WHITE, font=(FONT, 10), anchor="w",
+                                                      activebackground=WHITE)
+            self.mode_buttons[value].pack(anchor="w")
+        tk.Label(body, text="Batches  (tick one or more: they are analysed together as one)", font=(FONT, 10, "bold"),
                  bg=WHITE, fg=INK).pack(anchor="w")
         box = tk.Frame(body, bg=WHITE, highlightbackground=LINE, highlightthickness=1)
         box.pack(fill="x", pady=4)
-        self.batch_table = ttk.Treeview(box, columns=("batch", "ocr", "qc", "state"), show="headings", height=9,
-                                        selectmode="extended")
-        for key, title, width in (("batch", "Batch", 220), ("ocr", "OCR date", 100), ("qc", "QC Over date", 110),
+        self.batch_table = ttk.Treeview(box, columns=("tick", "batch", "ocr", "qc", "state"),
+                                        show="headings", height=9, selectmode="browse")
+        for key, title, width in (("tick", "Select", 60), ("batch", "Batch", 220), ("ocr", "OCR date", 100), ("qc", "QC Over date", 110),
                                   ("state", "Status", 260)):
             self.batch_table.heading(key, text=title, anchor="w")
             self.batch_table.column(key, width=width, anchor="w")
@@ -151,7 +164,10 @@ class AccuracyApp:
         self.batch_table.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
         self.batch_table.pack(side="left", fill="x", expand=True)
-        self.batch_table.bind("<Double-1>", lambda _e: self.analyse())
+        self.batch_table.bind("<Button-1>", self.tick_clicked)
+        self.batch_table.bind("<space>", self.tick_key)
+        tk.Checkbutton(body, text="Select all batches in the list", variable=self.all_var, command=self.all_toggled,
+                       bg=WHITE, font=(FONT, 10, "bold"), anchor="w", activebackground=WHITE).pack(anchor="w")
         self.checked_box = tk.Checkbutton(body, text="Count only the images the QC person marked as checked", variable=self.only_checked,
                        bg=WHITE, font=(FONT, 10), anchor="w", activebackground=WHITE)
         self.checked_box.pack(anchor="w", pady=(4, 0))
@@ -160,8 +176,6 @@ class AccuracyApp:
         self.setup_message.pack(padx=40, pady=(6, 0), anchor="w")
         buttons = tk.Frame(card, bg=WHITE)
         buttons.pack(pady=(8, 18))
-        tk.Button(buttons, text="Select all ready", command=self.select_all, bg=WHITE, relief="solid", bd=1,
-                  font=(FONT, 10), padx=14, pady=6, cursor="hand2").pack(side="left", padx=(0, 12))
         tk.Button(buttons, text="Show accuracy  ▶", command=self.analyse, bg=DARK_BLUE, fg=WHITE, relief="flat",
                   font=(FONT, 11, "bold"), padx=26, pady=8, cursor="hand2").pack(side="left")
         tk.Button(buttons, text="Exit", command=self.close, bg=WHITE, relief="solid", bd=1, font=(FONT, 11), padx=22,
@@ -180,16 +194,22 @@ class AccuracyApp:
             self.refresh_batches()
 
     def refresh_batches(self):
+        phase = phases.get(self.phase_var.get())
+        if phase is not phases.PHASE1 and self.mode_var.get() == "final":
+            self.mode_var.set("qc")                  # the Final output file only has the Phase 1 layout
+        self.mode_buttons["final"].configure(state="normal" if phase is phases.PHASE1 else "disabled")
         final = self.mode_var.get() == "final"
         self.entries = {e["batch"]: e for e in ac.available_pairs(cfg.PRODUCTION_CSV_DIR, cfg.QC_OVER_DIR,
                                                                   Path(self.images_var.get().strip()),
-                                                                  cfg.FINAL_OUTPUT_DIR)}
+                                                                  cfg.FINAL_OUTPUT_DIR, phase)}
         self.batch_table.heading("qc", text="Final output file" if final else "QC Over date", anchor="w")
         self.where_label.configure(text=(
             f"OCR CSVs:  {cfg.PRODUCTION_CSV_DIR}\\<date>\\Phase 1        Final output:  {cfg.FINAL_OUTPUT_DIR}\\<batch>.txt "
             "(for 20261207_2506SC the file is 2506SC.txt)" if final else
-            f"OCR CSVs:  {cfg.PRODUCTION_CSV_DIR}\\<date>\\Phase 1        QC Over CSVs:  {cfg.QC_OVER_DIR}\\<date>"))
+            f"{phase.name} OCR CSVs:  {cfg.PRODUCTION_CSV_DIR}\\<date>\\{phase.folder}        QC Over CSVs:  {cfg.QC_OVER_DIR}\\<date>"
+            + ("" if phase is phases.PHASE1 else "\\" + phase.folder)))
         self.checked_box.configure(state="disabled" if final else "normal")
+        self.ticked &= {b for b, e in self.entries.items() if self._ready(e)}   # a batch that is not ready cannot stay ticked
         self.batch_table.delete(*self.batch_table.get_children())
         for batch, e in self.entries.items():
             ready = e["ready_final"] if final else e["ready"]
@@ -201,7 +221,7 @@ class AccuracyApp:
                 state = "Ready" if ready else "No QC Over file yet" if e["ocr"] else "No OCR file"
             if ready and not e["images"]:
                 state = "Ready (images not found)"
-            self.batch_table.insert("", "end", iid=batch, values=(batch, e["ocr_date"], other, state),
+            self.batch_table.insert("", "end", iid=batch, values=(self._mark(batch, ready), batch, e["ocr_date"], other, state),
                                     tags=() if ready else ("missing",))
         self.setup_message.configure(text="" if self.entries else
                                      "No OCR or QC Over CSV was found yet in the Citations_new folders.")
@@ -209,15 +229,46 @@ class AccuracyApp:
     def _ready(self, entry):
         return entry["ready_final"] if self.mode_var.get() == "final" else entry["ready"]
 
+    def _mark(self, batch, ready=True):
+        return "☑" if batch in self.ticked else "☐" if ready else "–"
+
+    def _set_tick(self, batch, on):
+        if batch not in self.entries or not self._ready(self.entries[batch]):
+            return                       # a batch without both files cannot be analysed
+        (self.ticked.add if on else self.ticked.discard)(batch)
+        self.batch_table.set(batch, "tick", self._mark(batch))
+        ready = [b for b, e in self.entries.items() if self._ready(e)]
+        self.all_var.set(bool(ready) and all(b in self.ticked for b in ready))
+
+    def tick_clicked(self, event):
+        row = self.batch_table.identify_row(event.y)
+        if row and self.batch_table.identify_column(event.x) == "#1":
+            self._set_tick(row, row not in self.ticked)
+            return "break"
+
+    def tick_key(self, _event=None):
+        for row in self.batch_table.selection():
+            self._set_tick(row, row not in self.ticked)
+
+    def all_toggled(self):
+        """The 'Select all' box ticks (or unticks) every batch that is Ready; the others have no files to compare."""
+        on = self.all_var.get()          # read once: every tick below updates this box
+        for batch, e in self.entries.items():
+            if self._ready(e):
+                self._set_tick(batch, on)
+        self.all_var.set(on and any(self._ready(e) for e in self.entries.values()))
+
     def select_all(self):
-        self.batch_table.selection_set([b for b, e in self.entries.items() if self._ready(e)])
+        self.all_var.set(True)
+        self.all_toggled()
 
     # ================================================================ analysis
     def analyse(self):
         self.mode = self.mode_var.get()
-        chosen = [b for b in self.batch_table.selection() if self._ready(self.entries[b])]
+        self.phase_name = self.phase_var.get()
+        chosen = [b for b in self.entries if b in self.ticked and self._ready(self.entries[b])]
         if not chosen:
-            self.setup_message.configure(text="Select at least one batch that is Ready (it has both files).")
+            self.setup_message.configure(text="Tick at least one batch that is Ready (it has both files).")
             return
         pairs, notes, by_batch = [], [], {}
         for batch in chosen:
@@ -265,7 +316,7 @@ class AccuracyApp:
         names = list(self.stats_by_batch)
         title = "BATCH: " + (names[0] if len(names) == 1 else f"{len(names)} batches ({', '.join(names[:4])}"
                                                               + (", …)" if len(names) > 4 else ")"))
-        title += "   |   OCR output compared with " + ("the FINAL OUTPUT" if self.mode == "final" else "the QC'D DATA")
+        title += f"   |   {self.phase_name}   |   OCR output compared with " + ("the FINAL OUTPUT" if self.mode == "final" else "the QC'D DATA")
         tk.Label(bar, text=title.upper(), font=(FONT, 10, "bold"), bg=PANEL, fg=INK).pack(side="left", padx=8)
         self._btn(bar, "Exit", self.close, pady=3, fg=RED).pack(side="right", padx=(4, 8))
         self._btn(bar, "◀  Back to main page", self.back_to_main, pady=3).pack(side="right", padx=4)
@@ -324,35 +375,74 @@ class AccuracyApp:
         if text:
             tk.Label(tab, text=text, font=(FONT, 9), bg=WHITE, fg=ORANGE, wraplength=640, justify="left").pack(
                 anchor="w", padx=12)
-        box = tk.Frame(tab, bg=WHITE)
-        box.pack(fill="both", expand=True, padx=10, pady=8)
-        columns = ("field", "compared", "changed", "field_acc", "value_acc", "char_acc")
-        table = ttk.Treeview(box, columns=columns, show="headings", selectmode="browse")
-        for key, title, width, anchor in (("field", "Field", 130, "w"), ("compared", "Images", 70, "e"),
-                                          ("changed", "Changed", 75, "e"), ("field_acc", "Field accuracy", 110, "e"),
-                                          ("value_acc", "Where a value exists", 140, "e"),
-                                          ("char_acc", "Character accuracy", 130, "e")):
-            table.heading(key, text=title, anchor=anchor)
-            table.column(key, width=width, anchor=anchor)
-        table.tag_configure("low", foreground=RED)
-        table.tag_configure("average", background="#e3ecfb", font=(FONT, 10, "bold"))
-        for s in self.total_stats:
-            table.insert("", "end", values=(s["field"], s["compared"], s["changed"], f"{s['field_accuracy']:.2f} %",
-                                            f"{s['value_accuracy']:.2f} %", f"{s['char_accuracy']:.2f} %"),
-                         tags=("low",) if s["field_accuracy"] < TARGET else ())
-        table.insert("", "end", values=("AVERAGE", "", head["changed_values"],
-                                        f"{head['average_field_accuracy']:.2f} %",
-                                        f"{head['average_value_accuracy']:.2f} %",
-                                        f"{head['average_char_accuracy']:.2f} %"), tags=("average",))
-        scroll = ttk.Scrollbar(box, orient="vertical", command=table.yview)
-        table.configure(yscrollcommand=scroll.set)
-        scroll.pack(side="right", fill="y")
-        table.pack(side="left", fill="both", expand=True)
+        self.view_var = tk.StringVar(value="together")
+        if len(self.stats_by_batch) > 1:
+            choice = tk.Frame(tab, bg=WHITE)
+            choice.pack(fill="x", padx=12)
+            tk.Label(choice, text="Show:", font=(FONT, 10, "bold"), bg=WHITE, fg=INK).pack(side="left")
+            for value, label in (("together", "All batches together"), ("batchwise", "Batch-wise (one column per batch)")):
+                tk.Radiobutton(choice, text=label, variable=self.view_var, value=value, bg=WHITE, font=(FONT, 10),
+                               activebackground=WHITE, command=self._draw_accuracy_table).pack(side="left", padx=(10, 0))
+        self.accuracy_box = tk.Frame(tab, bg=WHITE)
+        self.accuracy_box.pack(fill="both", expand=True, padx=10, pady=8)
+        self._draw_accuracy_table()
         left_out = (f"  Not compared (no matching field in the Final output): {', '.join(ac.NOT_IN_FINAL)}."
                     if self.mode == "final" else "")
         tk.Label(tab, text=f"Red = below the {TARGET:.0f}% target.  Changed on the AVERAGE line = all changed values."
                            + left_out, wraplength=650, justify="left",
                  font=(FONT, 8), bg=WHITE, fg=MUTED).pack(anchor="w", padx=12, pady=(0, 6))
+
+    def _draw_accuracy_table(self):
+        """The field table: all chosen batches added together, or one accuracy column per batch (plus the combined one)."""
+        ttk = self.ttk
+        for child in self.accuracy_box.winfo_children():
+            child.destroy()
+        head = ac.summary(self.total_stats, self.pairs)
+        batchwise = self.view_var.get() == "batchwise" and len(self.stats_by_batch) > 1
+        if batchwise:
+            names = list(self.stats_by_batch)
+            columns = ["field"] + [f"b{n}" for n in range(len(names))] + ["all"]
+            heads = [("field", "Field (field accuracy)", 150, "w")]
+            heads += [(f"b{n}", name, 105, "e") for n, name in enumerate(names)] + [("all", "ALL TOGETHER", 110, "e")]
+        else:
+            columns = ["field", "compared", "changed", "field_acc", "value_acc", "char_acc"]
+            heads = [("field", "Field", 130, "w"), ("compared", "Images", 70, "e"), ("changed", "Changed", 75, "e"),
+                     ("field_acc", "Field accuracy", 110, "e"), ("value_acc", "Where a value exists", 140, "e"),
+                     ("char_acc", "Character accuracy", 130, "e")]
+        table = ttk.Treeview(self.accuracy_box, columns=columns, show="headings", selectmode="browse")
+        for key, title, width, anchor in heads:
+            table.heading(key, text=title, anchor=anchor)
+            table.column(key, width=width, anchor=anchor, stretch=not batchwise or key == "field")
+        table.tag_configure("low", foreground=RED)
+        table.tag_configure("average", background="#e3ecfb", font=(FONT, 10, "bold"))
+        if batchwise:
+            counts = {name: sum(1 for p in self.pairs if p["batch"] == name) for name in names}
+            table.insert("", "end", values=("Images compared", *[counts[n] for n in names], len(self.pairs)), tags=("average",))
+            for i, total in enumerate(self.total_stats):
+                values = [self.stats_by_batch[n][i]["field_accuracy"] for n in names] + [total["field_accuracy"]]
+                table.insert("", "end", values=(total["field"], *[f"{v:.2f} %" for v in values]),
+                             tags=("low",) if min(values) < TARGET else ())
+            averages = [ac.summary(self.stats_by_batch[n], [p for p in self.pairs if p["batch"] == n])
+                        ["average_field_accuracy"] for n in names] + [head["average_field_accuracy"]]
+            table.insert("", "end", values=("AVERAGE", *[f"{v:.2f} %" for v in averages]), tags=("average",))
+        else:
+            for s in self.total_stats:
+                table.insert("", "end", values=(s["field"], s["compared"], s["changed"], f"{s['field_accuracy']:.2f} %",
+                                                f"{s['value_accuracy']:.2f} %", f"{s['char_accuracy']:.2f} %"),
+                             tags=("low",) if s["field_accuracy"] < TARGET else ())
+            table.insert("", "end", values=("AVERAGE", "", head["changed_values"],
+                                            f"{head['average_field_accuracy']:.2f} %",
+                                            f"{head['average_value_accuracy']:.2f} %",
+                                            f"{head['average_char_accuracy']:.2f} %"), tags=("average",))
+        scroll = ttk.Scrollbar(self.accuracy_box, orient="vertical", command=table.yview)
+        table.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        if batchwise:
+            across = ttk.Scrollbar(self.accuracy_box, orient="horizontal", command=table.xview)
+            table.configure(xscrollcommand=across.set)
+            across.pack(side="bottom", fill="x")
+        table.pack(side="left", fill="both", expand=True)
+        self.accuracy_table = table
 
     def _images_tab(self, tab):
         tk, ttk = self.tk, self.ttk
@@ -371,13 +461,13 @@ class AccuracyApp:
         for key, title, width in (("image", "Image", 190), ("count", "Changes", 70), ("fields", "Changed fields", 360)):
             self.image_table.heading(key, text=title, anchor="w")
             self.image_table.column(key, width=width, anchor="w")
-        self.image_table.tag_configure("changed", foreground=DARK_BLUE)
+        self.image_table.tag_configure("changed", foreground=RED)
         scroll = ttk.Scrollbar(box, orient="vertical", command=self.image_table.yview)
         self.image_table.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
         self.image_table.pack(side="left", fill="both", expand=True)
         self.image_table.bind("<<TreeviewSelect>>", self.image_selected)
-        tk.Label(tab, text=f"OCR value and {self.other_name} value of the chosen image (changed values in blue)", font=(FONT, 9),
+        tk.Label(tab, text=f"OCR value and {self.other_name} value of the chosen image (values that differ in red)", font=(FONT, 9),
                  bg=WHITE, fg=MUTED).pack(anchor="w", padx=12, pady=(8, 0))
         box2 = tk.Frame(tab, bg=WHITE, highlightbackground=LINE, highlightthickness=1)
         box2.pack(fill="both", expand=True, padx=10, pady=(2, 10))
@@ -386,7 +476,7 @@ class AccuracyApp:
         for key, title, width in (("field", "Field", 120), ("ocr", "OCR value", 190), ("qc", f"{self.other_name} value", 190)):
             self.compare_table.heading(key, text=title, anchor="w")
             self.compare_table.column(key, width=width, anchor="w")
-        self.compare_table.tag_configure("changed", foreground=DARK_BLUE, background="#e3ecfb")
+        self.compare_table.tag_configure("changed", foreground=RED, background="#fde8e6")
         scroll2 = ttk.Scrollbar(box2, orient="vertical", command=self.compare_table.yview)
         self.compare_table.configure(yscrollcommand=scroll2.set)
         scroll2.pack(side="right", fill="y")
@@ -446,7 +536,7 @@ class AccuracyApp:
         target = filedialog.asksaveasfilename(
             parent=self.root, title="Save the accuracy report", defaultextension=".csv",
             initialdir=str(cfg.DATA_DIR) if cfg.DATA_DIR.is_dir() else None,
-            initialfile=f"{stem}_Accuracy_vs_{'Final' if self.mode == 'final' else 'QC'}_{datetime.now():%Y%m%d_%H%M%S}.csv", filetypes=[("CSV file", "*.csv")])
+            initialfile=f"{stem}{'' if self.phase_name == phases.PHASE1.name else '_' + self.phase_name.replace(' ', '')}_Accuracy_vs_{'Final' if self.mode == 'final' else 'QC'}_{datetime.now():%Y%m%d_%H%M%S}.csv", filetypes=[("CSV file", "*.csv")])
         if not target:
             return
         try:

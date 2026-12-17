@@ -504,3 +504,99 @@ def test_gui_refresh_clears_the_previous_work(tmp_path, tk_root):
     app.refresh_all()
     assert len(app.table.get_children()) == 1
     app.running = False
+
+
+def test_accuracy_window_tick_boxes_combine_the_ticked_batches(tmp_path, tk_root, monkeypatch):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "Source_Code" / "accuracy_analysis"))
+    import accuracy_app
+    import test_accuracy_core as tac
+    import test_qc_batches as tb
+    ocr, final, img = tmp_path / "ocr", tmp_path / "final", tmp_path / "img"
+    final.mkdir()
+    for name, short, count in (("20261207_9001SC", "9001SC", 3), ("20261207_9002SC", "9002SC", 2), ("20261207_9003SC", "9003SC", 4)):
+        tb.make_csv(ocr / "2026-12-09" / f"{name}.csv", name, count=count)
+        tb.make_images(img / name, count)
+        lines = ["00000000.TIF".ljust(283)] + [tac.final_line(f"S_{n}.TIF", Sex="M", Weight="216") for n in range(1, count + 1)]
+        (final / f"{short}.txt").write_bytes("\r\n".join(lines).encode("latin-1"))
+    monkeypatch.setattr(cfg, "PRODUCTION_CSV_DIR", ocr)
+    monkeypatch.setattr(cfg, "QC_OVER_DIR", tmp_path / "qc")
+    monkeypatch.setattr(cfg, "FINAL_OUTPUT_DIR", final)
+    app = accuracy_app.AccuracyApp(fresh(tk_root))
+    app.images_var.set(str(img))
+    app.mode_var.set("final")
+    app.refresh_batches()
+    app.analyse()                                            # nothing ticked
+    assert app.review_frame is None
+    app._set_tick("20261207_9001SC", True)
+    app._set_tick("20261207_9003SC", True)
+    assert not app.all_var.get() and app.batch_table.set("20261207_9001SC", "tick") == "☑"
+    app.analyse()
+    assert len(app.pairs) == 7                               # 3 + 4 images added together, the unticked batch left out
+    app.back_to_main()
+    app.all_var.set(True)
+    app.all_toggled()
+    app.analyse()
+    assert len(app.pairs) == 9
+    # batch-wise view: one column per batch plus the combined one; one row per field, images row and AVERAGE row
+    assert app.view_var.get() == "together"
+    app.view_var.set("batchwise")
+    app._draw_accuracy_table()
+    table = app.accuracy_table
+    assert len(table["columns"]) == 1 + 3 + 1
+    rows = [table.item(r, "values") for r in table.get_children()]
+    assert rows[0][1:] == ("3", "2", "4", "9") or [str(v) for v in rows[0][1:]] == ["3", "2", "4", "9"]
+    assert rows[-1][0] == "AVERAGE" and len(rows) == 1 + len(app.total_stats) + 1
+    app.view_var.set("together")
+    app._draw_accuracy_table()
+    assert len(app.accuracy_table["columns"]) == 6
+
+
+def test_qc_and_accuracy_windows_choose_the_phase(tmp_path, tk_root, monkeypatch):
+    """Owner 2026-12-17: QC and Accuracy can work on Phase 1 or Phase 3 (own fields, own folders)."""
+    import csv as _csv
+    import phases
+    import qc_app
+    import test_phase3 as t3
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "Source_Code" / "accuracy_analysis"))
+    import accuracy_app
+    ocr, qcroot, img = tmp_path / "ocr", tmp_path / "qc", tmp_path / "img"
+    t3._phase3_csv(ocr / "2026-12-17" / "Phase 3" / "B3_Phase 3.csv", "B3", [{"ViolationSt": "MAIN"}, {"ViolationSt": "ELM"}])
+    (img / "B3").mkdir(parents=True)
+    for n in (1, 2):
+        Image.new("1", (400, 600), 1).save(img / "B3" / f"S_{n}.TIF")
+    # a corrected Phase 3 file, as QC would have saved it
+    rows = list(_csv.DictReader(open(ocr / "2026-12-17" / "Phase 3" / "B3_Phase 3.csv", encoding="utf-8-sig")))
+    rows[1]["ViolationSt"] = "OAK"
+    (qcroot / "2026-12-17" / "Phase 3").mkdir(parents=True)
+    with open(qcroot / "2026-12-17" / "Phase 3" / "B3_QC_Over.csv", "w", newline="", encoding="utf-8-sig") as h:
+        w = _csv.DictWriter(h, fieldnames=phases.PHASE3_COLUMNS); w.writeheader(); w.writerows(rows)
+    monkeypatch.setattr(cfg, "PRODUCTION_CSV_DIR", ocr)
+    monkeypatch.setattr(cfg, "QC_OVER_DIR", qcroot)
+    monkeypatch.setattr(cfg, "FINAL_OUTPUT_DIR", tmp_path / "final")
+
+    # --- QC window
+    qapp = qc_app.QcApp(fresh(tk_root))
+    qapp.ocr_root, qapp.qc_root = ocr, qcroot
+    qapp.images_var.set(str(img))
+    qapp.refresh_batches()
+    assert not qapp.entries["B3"]["ready"]                             # Phase 1 is chosen: there is no Phase 1 CSV
+    qapp.phase_var.set("Phase 3")
+    qapp.refresh_batches()
+    assert qapp.entries["B3"]["ready"] and "Phase 3" in qapp.where_label.cget("text")
+    qapp.batch_table.selection_set("B3")
+    qapp.open_review()
+    assert qapp.fields == phases.PHASE3_FIELDS and set(qapp.value_vars) == set(phases.PHASE3_FIELDS)
+
+    # --- Accuracy window
+    aapp = accuracy_app.AccuracyApp(fresh(tk_root))
+    aapp.images_var.set(str(img))
+    aapp.refresh_batches()
+    assert "B3" not in aapp.entries
+    aapp.mode_var.set("final")
+    aapp.phase_var.set("Phase 3")
+    aapp.refresh_batches()
+    assert aapp.mode_var.get() == "qc" and str(aapp.mode_buttons["final"].cget("state")) == "disabled"   # no Final output for Phase 3
+    aapp.select_all()
+    aapp.analyse()
+    assert len(aapp.pairs) == 2 and len(aapp.total_stats) == 20
+    assert {s["field"]: s["changed"] for s in aapp.total_stats}["ViolationSt"] == 1

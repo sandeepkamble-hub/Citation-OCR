@@ -175,8 +175,10 @@ class OcrEngine:
     def read_array(self, bgr, only_needed=True):
         """([{text, box, recognition_score}], (width, height)).
 
-        only_needed: read only the text lines the field rules can use (line_budget); False reads every line."""
+        only_needed: True = only the text lines the Phase 1 field rules can use (line_budget); False = every line;
+        "phase3" = the top strip and the bottom block (phase3_regions)."""
         import line_budget
+        import phase3_regions
         from rapidocr.utils.process_img import map_boxes_to_original
 
         engine, cap = self._engine, self._captured
@@ -201,8 +203,12 @@ class OcrEngine:
             return [(str(t), float(sc)) for t, sc in zip(result.txts, result.scores)]
 
         rects = [(float(b[:, 0].min()), float(b[:, 1].min()), float(b[:, 0].max()), float(b[:, 1].max())) for b in boxes]
-        done = line_budget.read_needed(rects, (width, height), read) if only_needed else dict(
-            zip(range(len(crops)), read(list(range(len(crops))))))
+        if only_needed == "phase3":
+            done = phase3_regions.read_needed(rects, (width, height), read)
+        elif only_needed:
+            done = line_budget.read_needed(rects, (width, height), read)
+        else:
+            done = dict(zip(range(len(crops)), read(list(range(len(crops))))))
         self.last_read = {"detected": len(crops), "read": len(done)}
         lines = [{"text": done[i][0], "box": [[round(float(x), 1), round(float(y), 1)] for x, y in boxes[i]],
                   "recognition_score": done[i][1]} for i in sorted(done)]
@@ -225,5 +231,5 @@ class OcrEngine:
         if limit is not None:
             page = np.ascontiguousarray(page[:, :limit])
             info["left_part_width"] = limit
-        lines, size = self.read_array(page, only_needed)   # only_needed=False: every line (Phase 3)
+        lines, size = self.read_array(page, only_needed)   # see read_array for the three modes
         return lines, size, info

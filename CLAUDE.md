@@ -433,3 +433,26 @@ OCR pipeline, or begin large-scale coding until the owner approves.
     mostly 88-100% per field; test batch mostly 90-100%; ViolationCity 0% (no master list). Not a formal accuracy result.
 -   All four exes were rebuilt on 2026-12-16 (OCR, QC, Accuracy, Learning) in `C:\Citations_new\EXE\`.
 -   Handwritten extraction and the Learning Application wiring: deferred by the owner ("later").
+
+## Owner decisions added 2026-12-17 (Phase 3 lists, QC/Accuracy by phase, Accuracy window)
+-   Phase 3 master list: `C:\Citations_new\Valid Code list\CITATIONS_PHASE3 MASTER.xlsx` (read on every run; a bundled copy
+    `core\phase3_codes.json` is the fallback and is NOT pushed to GitHub: it holds officer names and badge numbers).
+    `field_extraction\phase3_lists.py`: ViolationCity name -> code (a first name one or two letters off still wins over the
+    county after "/"; the end of a longer line and a "City of ..." header are also tried; otherwise `CTY`), Area name -> code.
+    Officer list: a name is never replaced by a similar listed one (the list can spell a real name differently); the only
+    correction drops stray letters stuck in front of a listed name. The badge is never changed. Division and Details stay blank.
+-   AppearDate stays `mmddyy` (owner confirmed 2026-12-17, although the field sheet text says ddmmyy).
+-   Phase 3 reads only the top strip and the bottom block (`ocr_engine\phase3_regions.py`): the top 26% of the page, then the
+    page from the bottom upward until the "Location of Violation" caption is read. A page that prints "Los Angeles Police"
+    is read in full (its Area is mid-page). Measured: about 9% faster on a mixed set, about 35% on a CHP page; results the same
+    within noise (586 of 600 cells match the owner's sheets against 588 with a full read). Not a formal accuracy result.
+-   QC and Accuracy work by phase (owner 2026-12-17): a "Phase" box on the main page (Phase 1 / Phase 3). Phase 3 uses
+    `OCR Output\<date>\Phase 3` and saves QC files in `QC Over\<date>\Phase 3\<Batch>_QC_Over.csv` (Phase 1 unchanged). QC shows
+    the 20 Phase 3 fields. Accuracy compares the 20 fields; "compare with Final output" is Phase 1 only (the Final output file has
+    only the Phase 1 layout). No "where it was read" box on the image for Phase 3 yet.
+-   Accuracy window: batches have tick boxes plus "Select all"; the ticked batches are analysed together as one (counted by
+    their total images). With two or more batches a "Show" choice offers "All batches together" or "Batch-wise" (one accuracy
+    column per batch plus ALL TOGETHER). Values that differ between the OCR and the Final output / QC value are shown in red.
+-   Cost question (owner 2026-12-17, 5000 images a day): no software or per-image cost (all local, open-source OCR). Time:
+    about 12-17 s per Phase 3 image on this PC, so about 18-24 h for 5000 on one PC; not yet tested in parallel or on a trial machine.
+-   OCR, QC and Accuracy exes rebuilt 2026-12-17 in `C:\Citations_new\EXE\`.
