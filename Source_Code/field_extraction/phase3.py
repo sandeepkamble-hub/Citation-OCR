@@ -10,6 +10,7 @@ code, Area) are left as described in the sheet:
 * CourtLocation "Y" and NightCourt "N" are fixed (owner's sheet: default / "N" in every sample).
 * AppearDate is mmddyy (owner, 2026-12-16); 999999 when missing or invalid.
 """
+import difflib
 import re
 from datetime import date
 
@@ -23,11 +24,14 @@ CITY_DEFAULT, NO_DATE = "CTY", "999999"
 DIVIDERS = ("W/OF", "S/OF", "N/OF", "E/OF", "BTWN", "FROM", "TO", "@", "/", "-")   # owner's list (sheet row 2)
 STREET_TYPES = {   # written word or abbreviation -> the abbreviation that is keyed (owner's sheet rows 3 and 5: AV BLDG BL DR PL RD ST)
     "AVENUE": "AV", "AVE": "AV", "AV": "AV", "BOULEVARD": "BL", "BLVD": "BL", "BL": "BL", "STREET": "ST", "ST": "ST",
+    "BIVD": "BL", "B1VD": "BL", "BLVO": "BL", "BIVO": "BL", "BLVD.": "BL",
     "DRIVE": "DR", "DR": "DR", "ROAD": "RD", "RD": "RD", "PLACE": "PL", "PL": "PL", "BLDG": "BLDG", "BUILDING": "BLDG",
 }
 OFFICER_CAPTION = ("ARRESTING OR CITING OFFICER", "ARRESTING OFFICER", "CITING OFFICER", "DECLARANT")
 SERIAL_RE = re.compile(r"(?<!LIDAR )(?<!RADAR )\b(?:SERIAL\s*(?:NO|#|NUMBER)|[IT1L]\.\s?[DO0]\.|I\.?\s?D\.?\s*(?:NO|#)|ID\s*NO|BADGE)", re.I)
 MAX_STREET = 12
+LOCATION_CAPTION = re.compile(r"L.C.TION\s*OF\s*V|L.C\w{1,2}ION\s*OF\s*V|[_\W]?OC\w{1,2}ION\s*OF\s*V|VIOLATION\s*AT\b", re.I)
+CITY_CAPTION = re.compile(r"C\w{2}Y\s*/\s*C\w{2}N\w{1,2}\s*OF\s*OCC", re.I)   # "City/Counly of Occurrence", "Cily/County ..."
 
 
 def _fold(text):
@@ -79,6 +83,37 @@ def parse_date(text):
     except ValueError:
         return ""
     return f"{month:02d}{day:02d}{year % 100:02d}"
+
+
+MONTHS = ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
+MONTH_WORDS = ("JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER")
+LONG_DATE = re.compile(r"\b([A-Z][A-Z!|)\]1]{2,8})\.?\s*(\d{1,2})(?:ST|ND|RD|TH)?\s*[,.]?\s*(\d{4})\b")
+
+
+def _month_number(word):
+    """1-12 for a month name as printed or as the OCR may read it ('March', 'Sept.', 'Apri!', 'Aoril'); 0 if it is not a month."""
+    word = re.sub(r"[!|)\]1]", "L", word.upper()).replace("0", "O")
+    for number, full in enumerate(MONTH_WORDS, 1):
+        if len(word) >= 3 and full.startswith(word):
+            return number
+    near = difflib.get_close_matches(word, MONTH_WORDS, n=1, cutoff=0.7)
+    return MONTH_WORDS.index(near[0]) + 1 if near and len(word) >= 4 else 0
+
+
+def parse_long_date(text):
+    """mmddyy from a date written with the month name: 'WHEN: Tuesday, March 30, 2027' -> 033027; '' if it is not a real date.
+    Month words that the OCR misread by a letter ('Apri!', 'Aoril') are still understood."""
+    for found in LONG_DATE.finditer(text.upper()):
+        month = _month_number(found[1])
+        if not month:
+            continue
+        day, year = int(found[2]), int(found[3])
+        try:
+            date(year, month, day)
+        except ValueError:
+            return ""
+        return f"{month:02d}{day:02d}{year % 100:02d}"
+    return ""
 
 
 def parse_time(text):
@@ -134,10 +169,15 @@ def _unglue(text):
     return text
 
 
+# Spelling variants of street words (owner 2026-12-18): the OCR cannot tell a lower-case i from l (or t), so "VIA" is read "VLA".
+# Whole-word replacements only; seen on the real pages of batch 2628SC.
+STREET_WORD_VARIANTS = {"VLA": "VIA", "V1A": "VIA", "GARFLELD": "GARFIELD", "WHITTLER": "WHITTIER", "KOENLG": "KOENIG"}
+
+
 def street_and_type(text):
     """('E 6TH', 'ST'): the street keyed without punctuation (at most 12 characters) and the street type abbreviation."""
     text = _unglue(re.sub(r"[^A-Z0-9 ]", " ", text.upper()).strip())
-    words = text.split()
+    words = [STREET_WORD_VARIANTS.get(w, w) for w in text.split()]
     kind = ""
     if len(words) > 1 and words[-1] in STREET_TYPES:
         kind = STREET_TYPES[words[-1]]
@@ -173,7 +213,15 @@ def officer_last_name(text):
 
 
 def officer_badge(text):
-    found = re.search(r"[A-Z]?\d{3,}", text.upper().replace(" ", ""))
+    """The badge as printed: digits with an optional letter in front or behind ('001P', 'J1234', '000123')."""
+    up = text.upper()
+    joined = up.replace(" ", "")
+    if re.fullmatch(r"[A-Z]?\d{3,}[A-Z]?", joined):      # the whole text is a badge (digits may be split by a space: "000 123")
+        return joined
+    found = re.search(r"(?<![A-Z\d])[A-Z]?\d{3,}[A-Z]?(?![A-Z\d])", up)
+    if found:
+        return found[0]
+    found = re.search(r"[A-Z]?\d{3,}", joined)
     return found[0] if found else ""
 
 
@@ -196,10 +244,22 @@ def extract(lines, page_size, gray=None, master_city=phase3_lists.city_code):
         if re.match(r"\s*date\s*[:;]", l.text, re.I) and parse_date(l.text):
             date_line, results["AppearDate"] = l, _result(parse_date(l.text), [l.text])
             break
+    if date_line is None:   # the date under a caption: "RESPOND TO CITATION BEFORE: DATE", "APPEAR DATE", "WHEN: Tuesday, March 30, 2027"
+        captions = [l for l in clean if re.search(r"RESPOND\s*TO\s*CITATION|APPEAR\s*DATE", l.text, re.I) and l.top < 0.30 * height
+                    or re.search(r"\bWHEN\b", l.text, re.I)]
+        for l in sorted(captions, key=lambda l: (l.top, l.left)):
+            below = [o for o in clean if 0 < o.top - l.top < 2.5 * max(l.bottom - l.top, 1) and abs(o.left - l.left) < 0.2 * width]
+            for o in [l] + list(extractor._beside(clean, l)) + sorted(below, key=lambda o: o.top):
+                value = parse_long_date(o.text) or parse_date(o.text)
+                if value and not re.search(r"birth|dob", o.text, re.I):
+                    date_line, results["AppearDate"] = o, _result(value, [o.text])
+                    break
+            if date_line is not None:
+                break
     for l in sorted(top, key=lambda l: (l.top, l.left)) if date_line is None else ():
         if re.search(r"Date\s*of\s*Violation", l.text, re.I):
             break
-        value = parse_date(l.text)
+        value = parse_date(l.text) or parse_long_date(l.text)
         if value and not re.search(r"birth|dob", l.text, re.I):
             date_line, results["AppearDate"] = l, _result(value, [l.text])
             break
@@ -217,8 +277,10 @@ def extract(lines, page_size, gray=None, master_city=phase3_lists.city_code):
 
     # --- location of violation: the text under the caption (up to two lines: street, then cross street)
     caption = next((l for l in sorted(clean, key=lambda l: (l.top, l.left))
-                    if re.search(r"L.C.TION\s*OF\s*V", l.text, re.I) and len(l.text) < 45), None)
+                    if LOCATION_CAPTION.search(l.text) and len(l.text) < 45), None)
     city_caption = _find(clean, ("CITY/COUNTY OF OCCURRENCE", "CITY / COUNTY OF OCCURRENCE", "CITYCOUNTYOFOCC"))
+    if city_caption is None:     # the caption misread by a letter
+        city_caption = next((l for l in sorted(clean, key=lambda l: (l.top, l.left)) if CITY_CAPTION.search(l.text)), None)
     if caption is not None:
         under = [o for o in _below(clean, caption, 3.2) if o is not city_caption
                  and not re.search(r"city|unless indicated|comments|beat|area|perm", o.text, re.I)]
@@ -279,6 +341,15 @@ def extract(lines, page_size, gray=None, master_city=phase3_lists.city_code):
         name_line = _near(officer, _is_name)
         results["OfficerLastName"] = _result(officer_last_name(name_line), [name_line], True, "no_value")
         badge_text = name_line if re.match(r"^\s*\d{3,}", name_line) else ""
+    if officer is None and serial is not None:      # caption not read: the name is printed left of the badge, on its row
+        row_badge = next((o for o in [*_above(clean, serial), *_below(clean, serial, 1.6)]
+                          if o is not serial and officer_badge(o.text) and not re.search(r"\d{1,2}\s*[/\-]\s*\d", o.text)), None)
+        if row_badge is not None:
+            mates = [o for o in clean if o is not row_badge and o.right <= row_badge.left + 5 and _is_name(o.text)
+                     and min(o.bottom, row_badge.bottom) - max(o.top, row_badge.top) >= 0.4 * min(o.height, row_badge.height)]
+            if mates:
+                name_line = max(mates, key=lambda o: o.right).text
+                results["OfficerLastName"] = _result(officer_last_name(name_line), [name_line], True, "no_value")
     badge, text = "", ""
     if serial is not None:
         text = _near(serial, lambda t: bool(officer_badge(t)) and not re.search(r"\d{1,2}\s*[/\-]\s*\d", t))

@@ -22,7 +22,15 @@ import extractor  # noqa: E402
 import section  # noqa: E402
 import checks  # noqa: E402
 import code_lists  # noqa: E402
+import normalization as norm  # noqa: E402
 import phases  # noqa: E402
+
+
+# Stop / resume (owner 2026-12-18): the window clears this event to pause; the image being read is finished first,
+# then the loop waits here until it is set again. Nothing is lost or re-read.
+import threading  # noqa: E402
+run_gate = threading.Event()
+run_gate.set()
 
 
 def natural_key(name):
@@ -136,6 +144,14 @@ def _process_phase1(read_tiff, path, batch, min_score, hand):
         if changes:
             record["code_conversion"] = changes   # [written value, code]; internal only
         reread_blank_boxes(read_tiff, path, results, inside, page, min_score, record)
+        moved = code_lists.cross_fill(results)   # a Make / Model / Body Style value written in the wrong box
+        if moved:
+            record.setdefault("code_conversion", {}).update(moved)
+        violation = results["DateOfViolation"]
+        fixed = norm.not_future_year(violation.value) if violation.value else ""
+        if fixed != violation.value:   # the date of violation only (owner 2026-12-21)
+            record.setdefault("code_conversion", {})["DateOfViolation"] = [violation.value, fixed]
+            violation.value = fixed
         record["citation_log"] = code
         if code in ("mismatch_used_top", "extraction_failed"):
             record["warnings"].append(f"citation:{code}")
@@ -184,6 +200,7 @@ def run_batch(batch_dir, read_tiff, csv_dir, internal_dir, log_path, min_score=e
             pool = ProcessPoolExecutor(max_workers=workers, initializer=_worker_init)
             results = pool.map(_worker_process, [(batch_dir / name, batch, min_score, phase) for name in names])
         for n, name in enumerate(names, 1):
+            run_gate.wait()   # paused by the Stop button until Resume
             t0 = time.perf_counter()
             if pool is not None:
                 row, record = next(results)   # in file order, whichever worker finished it

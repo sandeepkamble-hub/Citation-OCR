@@ -456,3 +456,11 @@ OCR pipeline, or begin large-scale coding until the owner approves.
 -   Cost question (owner 2026-12-17, 5000 images a day): no software or per-image cost (all local, open-source OCR). Time:
     about 12-17 s per Phase 3 image on this PC, so about 18-24 h for 5000 on one PC; not yet tested in parallel or on a trial machine.
 -   OCR, QC and Accuracy exes rebuilt 2026-12-17 in `C:\Citations_new\EXE\`.
+
+## Owner decisions added 2026-12-21 (Class, Make / Model)
+-   Class: "C NON-COMMERCIAL" printed -> Class blank; when "& M1 MOTORCYCLE" is printed as well, Class is `M1`.
+-   Model is written only as a code of column `VMO` (sheet VEHICLEMODEL) and Make only as a code of column `VMA`
+    (sheet VEHICLEMAKE) of Masters.xlsx. A value written in the wrong box goes to the field whose list holds it (Make,
+    Model, Body Style, in either direction), e.g. `RAM` in the Make box -> Model `RAM`. Only blank fields are filled.
+-   Date of Violation (Phase 1): the year is never in the future; a later year (e.g. 2028) is written as the current year.
+    Only this date is changed.

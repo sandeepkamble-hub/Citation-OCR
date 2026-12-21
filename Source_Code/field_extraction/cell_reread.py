@@ -14,7 +14,7 @@ import normalization as norm
 
 # Fields printed in their own box under a caption (CHP 215 and similar layouts). Make and Model are not here:
 # their blanks come from the code list, not from reading.
-FIELDS = ("Sex", "Hair", "Eyes", "Height", "Weight", "Race", "BodyStyle", "Color", "VehicleType")
+FIELDS = ("Sex", "Hair", "Eyes", "Height", "Weight", "Race", "BodyStyle", "Color", "VehicleType", "YearOfVeh")
 RULE = "cell_reread"
 INK = 128                 # darker than this is ink
 MIN_LETTER = 0.40         # a mark lower than this share of the caption line height is a speck, not a letter

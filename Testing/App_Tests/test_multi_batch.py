@@ -105,3 +105,17 @@ def test_time_report_file(tmp_path):
     assert rows[0]["Minutes"] == "2.0" and rows[0]["SecondsPerImage"] == "30.0"
     assert rows[2]["Images"] == "4" and rows[2]["Seconds"] == "120.0"
     assert path.read_bytes().startswith(b"\xef\xbb\xbf")
+
+
+def test_stop_and_resume_gate():
+    import threading, time as _t
+    import run_batch
+    run_batch.run_gate.clear()
+    done = []
+    worker = threading.Thread(target=lambda: (run_batch.run_gate.wait(), done.append(1)))
+    worker.start()
+    _t.sleep(0.2)
+    assert not done                       # stopped: the loop waits
+    run_batch.run_gate.set()
+    worker.join(2)
+    assert done == [1]                    # resumed

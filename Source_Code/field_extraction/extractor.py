@@ -27,6 +27,10 @@ MAX_BELOW_GAP = 1.5      # in caption line heights
 # Citation number (owner: top section, and at the bottom under the barcode). Shares of page height / width.
 # The barcode itself is not detected; these areas stand in for it. "right" starts at 0.35 to include top centre.
 TOP_REGION, BOTTOM_REGION, RIGHT_REGION = 0.20, 0.60, 0.35
+NON_COMMERCIAL = re.compile(r"(?<![A-HJ-Za-z])[Il|]?C\s*NON(?![A-Za-z])", re.I)   # "C NON-COMMERCIAL", "C NON COM"
+CLASS_M1 = re.compile(r"(?:&|&AMP;)\s*M1\b|\bM1\s+MOTORCYCLE", re.I)   # motorcycle notice: "& M1 MOTORCYCLE"
+# text burnt into the camera picture of a double-side page; its time stamp is not the time of violation
+CAMERA_OVERLAY = re.compile(r"Elapsed\s*Time|Time\s*into\s*phase|Vehic\w+\s*Speed|Time:\s*\d{1,2}:\d\d:\d\d", re.I)
 FORMAT_HINT = r"\((?:[A-Za-z]{1,2}[/\-]){2}[A-Za-z]{2,4}\)?"   # a printed "(MM/DD/YY)" is not a value
 BANDS = ("right_top", "right_middle", "right_bottom", "left_half")
 
@@ -233,6 +237,8 @@ def citation_like(text):
         return ""
     if re.fullmatch(r"\d{1,2}-\d{1,2}-\d{2,4}|\d{5}-\d{4}|\d{3}-\d{3}-\d{4}|\d{3}-\d{4}", compact):
         return ""  # date, postal code or telephone number
+    if re.fullmatch(r"TR-?\d{2,3}", compact, re.I):
+        return ""  # the printed Judicial Council form number ("TR-115"), never a citation number (2026-12-18)
     return compact
 
 
@@ -306,6 +312,23 @@ def _drop_pin(lines):
     return [line for line in kept if not is_pin_value(line)]
 
 
+def _trailing_numbers(lines):
+    """The number at the end of a long line, as a line of its own ("NOTICE TO APPEAR Automated Traffic Enforcement 100000BA",
+    2026-12-18). Only a number that cannot be a postal code: letters and 4+ digits, or 6+ digits."""
+    extra = []
+    for line in lines:
+        if line.text.count(" ") <= 2 or citation_like(line.text):
+            continue
+        token = line.text.split()[-1].strip("*:#.")
+        digits = sum(c.isdigit() for c in token)
+        if not re.fullmatch(r"[A-Za-z]{0,2}\d{4,}[A-Za-z]{0,3}", token) or not (digits >= 6 or (digits >= 4 and digits < len(token))):
+            continue
+        width = (line.right - line.left) * len(token) / max(1, len(line.text))
+        extra.append(Line(token, [[line.right - width, line.top], [line.right, line.top], [line.right, line.bottom],
+                                  [line.right - width, line.bottom]], line.score))
+    return extra
+
+
 def _citation(lines, page_size, min_score):
     """(Result, log code). Top-right and bottom-right of the page are compared, as approved.
 
@@ -316,6 +339,7 @@ def _citation(lines, page_size, min_score):
     captioned = {id(source): text for _, near in caption_candidates(lines, "CitationNo") for text, _, source in near}
     caption_found = any(key == "CitationNo" for line in lines for _, _, key, _ in line.found)
 
+    lines = lines + _trailing_numbers(lines)
     candidates = []   # every citation-like text anywhere, with its position, for later evaluation
     for line in lines:
         text = captioned.get(id(line), line.text)
@@ -330,6 +354,9 @@ def _citation(lines, page_size, min_score):
         here = [c for c in candidates if c["band"] == f"right_{name}"]
         chosen = [c for c in here if c["captioned"] and c["value"]] or [c for c in here if c["value"]]
         good = {c["value"].upper(): c["value"] for c in chosen if c["score"] >= min_score}
+        if len(good) > 1:   # a 5-digit postal code printed just under the number is not a second citation number (2026-12-18)
+            lettered = {k: v for k, v in good.items() if not re.fullmatch(r"\d{5}", v)}
+            good = lettered or good
         goods[name] = list(good.values())
         reasons += [LOW_CONFIDENCE for c in chosen if c["score"] < min_score]
         reasons += [c["rule"] for c in here if c["rule"]]
@@ -360,15 +387,58 @@ def has_plain_date_caption(lines):
     return any(key is None and variant == "Date" for line in lines for _, _, key, variant in line.found)
 
 
+def _date_without_caption(result, lines, page_size, min_score):
+    """The caption "Date of Violation" is sometimes misread ("JDate of Violation"). Then the first date written as
+    mm/dd/yyyy in the top part of the page is the date of violation (2026-12-18). A caption that was found is never overruled."""
+    if result.value or result.caption_found:
+        return
+    dates = [o for o in lines if o.bottom / page_size[1] <= 0.25 and o.score >= min_score
+             and re.fullmatch(r"\W*\d{1,2}\s*/\s*\d{1,2}\s*/\s*\d{2,4}\W*", o.text)]
+    if not dates:
+        return
+    chosen = min(dates, key=lambda o: (round(o.top / (0.6 * o.height)), o.left))
+    value, rule = norm.parse("DateOfViolation", _clean(chosen.text))
+    result.candidates.append(_candidate(chosen.text, chosen, chosen.score, value, rule))
+    result.raw.append(chosen.text)
+    if value:
+        result.value, result.reason, result.note = value, "", "date_found_without_caption"
+
+
+def _missing_make_caption(lines, page_size):
+    """"Make" was not read although "Yr. of veh." beside it was: a stand-in caption where the form prints it (2026-12-21)."""
+    if any(key == "Make" for line in lines for _, _, key, _ in line.found):
+        return []
+    year = next((o for o in lines if re.fullmatch(r"(?i)\W*yr\.?\s*of\s*veh\W*", o.text)), None)
+    if year is None:
+        return []
+    left, top, bottom = year.left + 0.131 * page_size[0], year.top, year.bottom
+    right = left + 2.0 * year.height
+    return [Line("Make", [[left, top], [right, top], [right, bottom], [left, bottom]], 1.0)]
+
+
 def extract(lines, page_size, min_score=MIN_SCORE):
     """({field: Result} for the 18 text fields, citation log code). page_size is (width, height)."""
     results = {}
+    lines = [o for o in lines if not CAMERA_OVERLAY.search(o.text)]
     results["CitationNo"], log_code = _citation(lines, page_size, min_score)
     lines = chp_layout.add_missing_captions(lines, page_size, lambda text, box: Line(text, box, 1.0))
+    lines = lines + _missing_make_caption(lines, page_size)
     for name in SIMPLE:
+        where = lines
+        if name == "Class":   # the licence State "CA" is printed just left of Class and was read as class C (2026-12-21)
+            where = [o for o in lines if o.text.strip(" .,:;|_-").upper() != "CA"]
         values, reasons, candidates, _, found = _collect(
-            lines, name, lambda _v, text, name=name: norm.parse(name, text), min_score)
+            where, name, lambda _v, text, name=name: norm.parse(name, text), min_score)
         results[name] = _decide(values, reasons, found, candidates)
+    # owner 2026-12-21: where "C NON-COMMERCIAL" is printed, Class stays blank, whatever else was read near the caption
+    printed = next((o for o in lines if NON_COMMERCIAL.search(o.text)), None)
+    if printed is not None and results["Class"].caption_found and results["Class"].value in ("", "C"):
+        results["Class"] = Result("", norm.CLASS_NON_COMMERCIAL, [printed.text], True, results["Class"].candidates)
+    # owner 2026-12-21: where "& M1 MOTORCYCLE" is printed, Class is M1 (also beside "C NON-COMMERCIAL")
+    motor = next((o for o in lines if CLASS_M1.search(o.text) and o.score >= min_score), None)
+    if motor is not None and results["Class"].caption_found:
+        results["Class"] = Result("M1", "", [motor.text], True, results["Class"].candidates)
+    _date_without_caption(results["DateOfViolation"], lines, page_size, min_score)
     results["Time"], results["AMPM"] = _time_and_ampm(lines, min_score)
     results["Race"], results["Ethnicity"] = _race_and_ethnicity(lines, min_score)
     return {name: results[name] for name in TEXT_FIELDS}, log_code

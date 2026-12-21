@@ -195,16 +195,14 @@ class AccuracyApp:
 
     def refresh_batches(self):
         phase = phases.get(self.phase_var.get())
-        if phase is not phases.PHASE1 and self.mode_var.get() == "final":
-            self.mode_var.set("qc")                  # the Final output file only has the Phase 1 layout
-        self.mode_buttons["final"].configure(state="normal" if phase is phases.PHASE1 else "disabled")
+        self.mode_buttons["final"].configure(state="normal")    # the Final output record holds the fields of every phase
         final = self.mode_var.get() == "final"
         self.entries = {e["batch"]: e for e in ac.available_pairs(cfg.PRODUCTION_CSV_DIR, cfg.QC_OVER_DIR,
                                                                   Path(self.images_var.get().strip()),
                                                                   cfg.FINAL_OUTPUT_DIR, phase)}
         self.batch_table.heading("qc", text="Final output file" if final else "QC Over date", anchor="w")
         self.where_label.configure(text=(
-            f"OCR CSVs:  {cfg.PRODUCTION_CSV_DIR}\\<date>\\Phase 1        Final output:  {cfg.FINAL_OUTPUT_DIR}\\<batch>.txt "
+            f"{phase.name} OCR CSVs:  {cfg.PRODUCTION_CSV_DIR}\\<date>\\{phase.folder}        Final output:  {cfg.FINAL_OUTPUT_DIR}\\<batch>.txt "
             "(for 20261207_2506SC the file is 2506SC.txt)" if final else
             f"{phase.name} OCR CSVs:  {cfg.PRODUCTION_CSV_DIR}\\<date>\\{phase.folder}        QC Over CSVs:  {cfg.QC_OVER_DIR}\\<date>"
             + ("" if phase is phases.PHASE1 else "\\" + phase.folder)))
@@ -312,16 +310,18 @@ class AccuracyApp:
         self.review_frame = frame
         bar = tk.Frame(frame, bg=PANEL, highlightbackground=LINE, highlightthickness=1)
         bar.pack(fill="x")
+        # the buttons are placed first, so that a long title (many batches) is cut short and never pushes them off the window
+        self._btn(bar, "Exit", self.close, pady=3, fg=RED).pack(side="right", padx=(4, 8))
+        self._btn(bar, "◀  Back to main page", self.back_to_main, pady=3).pack(side="right", padx=4)
+        self._btn(bar, "⬇  Save accuracy report", self.save_report, pady=3, fg=DARK_BLUE).pack(side="right", padx=4)
+        self._btn(bar, "⬇  Save changed images only", self.save_changes_report, pady=3, fg=DARK_BLUE).pack(side="right", padx=4)
+        self._btn(bar, "How is it worked out?", self.show_help, relief="flat", bg=PANEL, pady=3).pack(side="right")
         self._logo(bar, 110, PANEL).pack(side="left", padx=10, pady=4)
         names = list(self.stats_by_batch)
         title = "BATCH: " + (names[0] if len(names) == 1 else f"{len(names)} batches ({', '.join(names[:4])}"
                                                               + (", …)" if len(names) > 4 else ")"))
         title += f"   |   {self.phase_name}   |   OCR output compared with " + ("the FINAL OUTPUT" if self.mode == "final" else "the QC'D DATA")
-        tk.Label(bar, text=title.upper(), font=(FONT, 10, "bold"), bg=PANEL, fg=INK).pack(side="left", padx=8)
-        self._btn(bar, "Exit", self.close, pady=3, fg=RED).pack(side="right", padx=(4, 8))
-        self._btn(bar, "◀  Back to main page", self.back_to_main, pady=3).pack(side="right", padx=4)
-        self._btn(bar, "⬇  Save accuracy report", self.save_report, pady=3, fg=DARK_BLUE).pack(side="right", padx=4)
-        self._btn(bar, "How is it worked out?", self.show_help, relief="flat", bg=PANEL, pady=3).pack(side="right")
+        tk.Label(bar, text=title.upper(), font=(FONT, 10, "bold"), bg=PANEL, fg=INK, anchor="w").pack(side="left", padx=8)
 
         panes = tk.PanedWindow(frame, orient="horizontal", sashwidth=6, bg=BG, bd=0)
         panes.pack(fill="both", expand=True)
@@ -329,7 +329,7 @@ class AccuracyApp:
         panes.add(left, minsize=480, width=700)
         accuracy_tab, images_tab = tk.Frame(left, bg=WHITE), tk.Frame(left, bg=WHITE)
         left.add(accuracy_tab, text="  Accuracy  ")
-        left.add(images_tab, text="  Images  ")
+        left.add(images_tab, text="  Discrepancy Details  ")
         self.notebook = left
         self._accuracy_tab(accuracy_tab)
         self._images_tab(images_tab)
@@ -349,7 +349,7 @@ class AccuracyApp:
         self.image_label.pack(side="left", padx=12)
         self.viewer = Viewer(tk, ttk, right, on_zoom=lambda text: self.zoom_label.configure(text=text))
         self.viewer.frame.pack(fill="both", expand=True)
-        self.viewer.message("Open the Images tab and choose an image to see it here.")
+        self.viewer.message("Open the Discrepancy Details tab and choose an image to see it here.")
         self.fill_images()
 
     def _accuracy_tab(self, tab):
@@ -386,7 +386,7 @@ class AccuracyApp:
         self.accuracy_box = tk.Frame(tab, bg=WHITE)
         self.accuracy_box.pack(fill="both", expand=True, padx=10, pady=8)
         self._draw_accuracy_table()
-        left_out = (f"  Not compared (no matching field in the Final output): {', '.join(ac.NOT_IN_FINAL)}."
+        left_out = (f"  Not compared (no matching field in the Final output): {', '.join(ac.not_in_final(self.phase_name))}."
                     if self.mode == "final" else "")
         tk.Label(tab, text=f"Red = below the {TARGET:.0f}% target.  Changed on the AVERAGE line = all changed values."
                            + left_out, wraplength=650, justify="left",
@@ -459,7 +459,8 @@ class AccuracyApp:
         self.image_table = ttk.Treeview(box, columns=("image", "count", "fields"), show="headings", height=8,
                                         selectmode="browse")
         for key, title, width in (("image", "Image", 190), ("count", "Changes", 70), ("fields", "Changed fields", 360)):
-            self.image_table.heading(key, text=title, anchor="w")
+            self.image_table.heading(key, text=title, anchor="w",
+                                     command=lambda k=key: self.sort_clicked(self.image_table, k))
             self.image_table.column(key, width=width, anchor="w")
         self.image_table.tag_configure("changed", foreground=RED)
         scroll = ttk.Scrollbar(box, orient="vertical", command=self.image_table.yview)
@@ -474,13 +475,39 @@ class AccuracyApp:
         self.compare_table = ttk.Treeview(box2, columns=("field", "ocr", "qc"), show="headings", height=11,
                                           selectmode="none")
         for key, title, width in (("field", "Field", 120), ("ocr", "OCR value", 190), ("qc", f"{self.other_name} value", 190)):
-            self.compare_table.heading(key, text=title, anchor="w")
+            self.compare_table.heading(key, text=title, anchor="w",
+                                       command=lambda k=key: self.sort_clicked(self.compare_table, k))
             self.compare_table.column(key, width=width, anchor="w")
         self.compare_table.tag_configure("changed", foreground=RED, background="#fde8e6")
         scroll2 = ttk.Scrollbar(box2, orient="vertical", command=self.compare_table.yview)
         self.compare_table.configure(yscrollcommand=scroll2.set)
         scroll2.pack(side="right", fill="y")
         self.compare_table.pack(side="left", fill="both", expand=True)
+        self.sorting = {}   # table name -> (column, descending); a click on a heading sorts, a second click reverses
+        self.headings = {str(t): {k: t.heading(k, "text") for k in t["columns"]} for t in (self.image_table, self.compare_table)}
+
+    def sort_clicked(self, table, column):
+        current = self.sorting.get(str(table))
+        self.sorting[str(table)] = (column, bool(current and current[0] == column and not current[1]))
+        self.apply_sort(table)
+
+    def apply_sort(self, table):
+        """Sort by the chosen column. In the value table the fields that differ (red) always stay on top."""
+        chosen = self.sorting.get(str(table))
+        rows = list(table.get_children())
+        if chosen:
+            column, descending = chosen
+            def key(row):
+                value = str(table.set(row, column))
+                return (0, int(value), "") if value.isdigit() else (1, 0, value.upper())
+            rows.sort(key=key, reverse=descending)
+        if table is self.compare_table:
+            rows.sort(key=lambda row: "changed" not in table.item(row, "tags"))   # stable: the order above is kept
+        for position, row in enumerate(rows):
+            table.move(row, "", position)
+        for name, title in self.headings[str(table)].items():
+            arrow = ("  ▼" if chosen[1] else "  ▲") if chosen and chosen[0] == name else ""
+            table.heading(name, text=title + arrow)
 
     def fill_images(self):
         """The image list: all compared images, or only those where any value differs between the two CSVs."""
@@ -497,8 +524,11 @@ class AccuracyApp:
                                     tags=("changed",) if p["changed"] else ())
         self.compare_table.delete(*self.compare_table.get_children())
         self.image_label.configure(text="")
+        self.apply_sort(self.image_table)
         if self.shown:
-            self.image_table.selection_set("0")
+            first = self.image_table.get_children()[0]
+            self.image_table.selection_set(first)
+            self.image_table.see(first)
 
     def image_selected(self, _event=None):
         chosen = self.image_table.selection()
@@ -509,6 +539,8 @@ class AccuracyApp:
         for field in pair["fields"]:
             o, q = pair["ocr"][field], pair["qc"][field]
             self.compare_table.insert("", "end", values=(field, o, q), tags=("changed",) if field in pair["changed"] else ())
+        self.apply_sort(self.compare_table)   # the fields that differ come first
+        self.compare_table.yview_moveto(0)
         self.image_label.configure(text=f"{pair['batch']} / {pair['image']}")
         path = self.find_image(pair["batch"], pair["image"])
         self.viewer.show(path)
@@ -536,15 +568,39 @@ class AccuracyApp:
         target = filedialog.asksaveasfilename(
             parent=self.root, title="Save the accuracy report", defaultextension=".csv",
             initialdir=str(cfg.DATA_DIR) if cfg.DATA_DIR.is_dir() else None,
-            initialfile=f"{stem}{'' if self.phase_name == phases.PHASE1.name else '_' + self.phase_name.replace(' ', '')}_Accuracy_vs_{'Final' if self.mode == 'final' else 'QC'}_{datetime.now():%Y%m%d_%H%M%S}.csv", filetypes=[("CSV file", "*.csv")])
+            initialfile=f"{stem}_{self.phase_name.replace(' ', '')}_Accuracy_vs_{'Final' if self.mode == 'final' else 'QC'}_{datetime.now():%Y%m%d_%H%M%S}.csv", filetypes=[("CSV file", "*.csv")])
         if not target:
             return
         try:
-            saved = ac.write_report(target, self.stats_by_batch, self.total_stats)
+            saved = ac.write_report(target, self.stats_by_batch, self.total_stats, self.phase_name)
         except OSError as error:
             messagebox.showerror("Accuracy report", f"The report could not be saved. {error}", parent=self.root)
             return
         messagebox.showinfo("Accuracy report", f"Saved:\n{saved}", parent=self.root)
+
+    def save_changes_report(self):
+        """A CSV of only the images with a change: batch number, image name, field, OCR value and Final output / QC value."""
+        from tkinter import filedialog, messagebox
+
+        changed = [p for p in self.pairs if p["changed"]]
+        if not changed:
+            messagebox.showinfo("Changed images", "No image has a change: nothing to save.", parent=self.root)
+            return
+        names = list(self.stats_by_batch)
+        stem = names[0] if len(names) == 1 else "Batches"
+        target = filedialog.asksaveasfilename(
+            parent=self.root, title="Save the changed images", defaultextension=".csv",
+            initialdir=str(cfg.DATA_DIR) if cfg.DATA_DIR.is_dir() else None,
+            initialfile=f"{stem}_{self.phase_name.replace(' ', '')}_Changed_vs_{'Final' if self.mode == 'final' else 'QC'}_{datetime.now():%Y%m%d_%H%M%S}.csv",
+            filetypes=[("CSV file", "*.csv")])
+        if not target:
+            return
+        try:
+            saved = ac.write_changes_report(target, changed, self.other_name, self.phase_name)
+        except OSError as error:
+            messagebox.showerror("Changed images", f"The report could not be saved. {error}", parent=self.root)
+            return
+        messagebox.showinfo("Changed images", f"{len(changed)} image(s) with a change saved:\n{saved}", parent=self.root)
 
     def show_help(self):
         from tkinter import messagebox

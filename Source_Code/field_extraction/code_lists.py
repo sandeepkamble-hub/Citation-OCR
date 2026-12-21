@@ -21,12 +21,14 @@ MASTERS = cfg.DATA_DIR / "Valid Code list" / "Masters.xlsx"
 # printed spelling -> list code, per field. Learned from the real forms and Final output files.
 ALIASES = {
     "Hair": {"BRN": "BRO", "AUB": "RED", "GRAY": "GRY", "GREY": "GRY", "BLOND": "BLN", "BLONDE": "BLN",
-             "GRAY OR PARTIALLY GRAY": "GRY"},   # the printed name on the Montebello notice
+             "GRAY OR PARTIALLY GRAY": "GRY", "AUBRN": "RED", "AUBURN": "RED",
+             "BLONDE OR STRAWBERRY": "BLN", "BLOND OR STRAWBERRY": "BLN"},   # the printed name on the Montebello notice
     "Eyes": {"BRN": "BRO", "HZL": "HAZ", "GRAY": "GRY"},
-    "Color": {"WHI": "WHT", "GREY": "GRY", "GRAY": "GRY"},
+    "Color": {"WHI": "WHT", "GREY": "GRY", "GRAY": "GRY", "SILVER": "SIL"},
     "BodyStyle": {}, "Model": {},
     # full names printed on the Montebello notice (2026-12-14, from the Final output of batch 2506SC)
-    "Make": {"CHEVROLET": "CHEVY", "GENERAL MOTORS": "GMC", "GENERAL": "GMC", "MITSUBISHI": "MITSU"},
+    "Make": {"CHEVROLET": "CHEVY", "GENERAL MOTORS": "GMC", "GENERAL": "GMC", "MITSUBISHI": "MITSU", "LNDR": "LANDRV", "LAND ROVER": "LANDRV",
+             "FREIGHTLINER": "FREIGHT", "FREIGHTLNR": "FREIGHT", "MERC": "MERCU", "GVC": "GMC"},   # owner 2026-12-18: Freightliner is keyed FREIGHT
 }
 DIGIT_AS_LETTER = str.maketrans("80", "BO")   # Hair, Eyes and Color codes are letters only: "8RN" is BRN
 
@@ -102,6 +104,14 @@ def to_code(field, text, valid=None):
     if alias is None and field == "Make":   # one letter misread in a long printed name: "HITSUBISHI"
         alias = next((c for a, c in ALIASES["Make"].items() if len(a) >= 7 and len(a) == len(value)
                       and sum(x != y for x, y in zip(a, value)) <= 1), None)
+    if alias is None and field == "Make" and len(value) >= 7:   # a letter or two misread in a long printed name: "FREIGHTUNER"
+        near = difflib.get_close_matches(value, list(ALIASES["Make"]) + [n.upper() for n in codes.values()], n=2, cutoff=0.85)
+        if near:
+            alias = ALIASES["Make"].get(near[0]) or next((k for k, n in codes.items() if n.upper() == near[0]), None)
+    if alias is None and field == "Make" and re.search(r"\d", value):   # "8MW": a digit read for a letter (codes of letters)
+        fixed = value.translate(DIGIT_AS_LETTER)
+        if fixed in codes:
+            alias = fixed
     if alias in codes:
         return alias
     names = {n.upper(): c for c, n in codes.items()}
@@ -113,6 +123,9 @@ def to_code(field, text, valid=None):
         found = re.search(r"\b([234])\s*-?\s*(?:DO+[AR]{1,2}|DR|D)\b", value) or re.match(r"([234])DOOR", value.replace(" ", ""))
         return found[1] + "D" if found and found[1] + "D" in codes else ""
     if field in ("Hair", "Eyes", "Color"):   # a full name with extra words: "BLOND OR STRAWBERRY"
+        near = difflib.get_close_matches(value, [n.upper() for n in codes.values()], n=2, cutoff=0.8) if len(value) >= 4 and re.fullmatch(r"[A-Z ]+", value) else []
+        if len(near) == 1:   # one letter misread: "BROWI" -> BROWN -> BRO
+            return next(k for k, n in codes.items() if n.upper() == near[0])
         letters = value.translate(DIGIT_AS_LETTER)
         if letters != value:   # "8RN": a letter misread as a digit (these codes have no digits), 2026-12-10
             return to_code(field, letters, valid)
@@ -132,28 +145,36 @@ def to_code(field, text, valid=None):
 # Body Style boxes sometimes hold the full model name ("Utility", "Pick up Truck"). Owner rule 2026-12-14: when that
 # name is in the VEHICLEMODEL sheet, it is the Model. These short names are written by the form for the list's general codes.
 BODY_AS_MODEL = {"UTILITY": "UTI", "PICKUPTRUCK": "PK", "PICKUP": "PK", "VAN": "VN", "STATIONWAGON": "STA",
-                 "WAGON": "WAG", "TRUCK": "TK", "TRACTOR": "TR", "TRAILER": "TRA"}
+                 "WAGON": "WAG", "DUMPTRUCK": "TK", "UULITY": "UTI", "TRUCK": "TK", "TRACTOR": "TR", "TRAILER": "TRA"}
 
 
+BODY_CODE_AS_MODEL = {"UT": "UTI", "UTL": "UTI", "UTIL": "UTI"}   # printed short forms of a model code
 BODY_ONLY = {"COUPE", "SEDAN", "HATCHBACK", "CONVERTIBLE", "SEDANSPORT"}   # real body styles, never a model
 
 
 def model_from_body_style(text, valid=None):
     """The Model code when the Body Style text is a vehicle model name of the list, else ""."""
     valid = lists() if valid is None else valid
+    short = re.sub(r"[^A-Z0-9]", "", text.upper())   # owner 2026-12-18: the Body Style box often holds a model code ("UT", "PK")
+    if short in BODY_CODE_AS_MODEL and BODY_CODE_AS_MODEL[short] in valid.get("Model", {}):
+        return BODY_CODE_AS_MODEL[short]
     key = re.sub(r"[^A-Z]", "", text.upper())
+    codes = valid.get("Model", {})
+    if len(key) < 3 and 2 <= len(short) <= 3 and short in codes and short not in valid.get("BodyStyle", {}):
+        return short   # "PK"
     if len(key) < 3 or key in BODY_ONLY:
         return ""
-    codes = valid.get("Model", {})
     keys = dict(BODY_AS_MODEL)
     for name, code in valid.get("ModelNames", {}).items():
         keys.setdefault(re.sub(r"[^A-Z]", "", name), code)
     code = keys.get(key)
-    if code is None and len(key) >= 5:   # one or two letters misread: "UTILLTY", "PLCKUPTRUCK"
+    if code is None and len(key) >= 6:   # ("LIGHT", a colour, was matched to EIGHT) one or two letters misread: "UTILLTY", "PLCKUPTRUCK"
         near = difflib.get_close_matches(key, [k for k in keys if len(k) >= 5], n=2, cutoff=0.8)
         if near and (len(near) == 1 or keys[near[0]] == keys[near[1]] or
                      difflib.SequenceMatcher(None, key, near[0]).ratio() - difflib.SequenceMatcher(None, key, near[1]).ratio() >= 0.03):
             code = keys[near[0]]
+    if code is None and 2 <= len(short) <= 3 and short in codes and short not in valid.get("BodyStyle", {}):
+        return short   # the Body Style box holds a model code ("PK"); a NAME such as "Van" was handled above (-> VN)
     return code if code in codes else ""
 
 
@@ -176,4 +197,46 @@ def apply(results):
         if code:
             model.value, model.reason = code, ""
             changes["Model"] = [body[0] + " (Body Style)", code]
+    return changes
+
+
+def _exact(field, text, valid):
+    """The code of a text that is exactly a code, a name or a known spelling of the list (no near matching), else ""."""
+    value = " ".join(text.upper().split()).strip(" .,:;|_-")
+    codes = valid.get(field, {})
+    if not value or not codes:
+        return ""
+    alias = ALIASES.get(field, {}).get(value, value)
+    if alias in codes:
+        return alias
+    if field == "Model":
+        return valid.get("ModelNames", {}).get(value) or BODY_AS_MODEL.get(_key(value)) or \
+            (BODY_CODE_AS_MODEL.get(value, "") if BODY_CODE_AS_MODEL.get(value) in codes else "")
+    return next((c for c, n in codes.items() if n.upper() == value), "")
+
+
+def cross_fill(results, valid=None):
+    """Owner rule 2026-12-21: a value written in the wrong box goes to the field whose list holds it: Make (column VMA),
+    Model (column VMO), Body Style. Only blank fields are filled. Returns {field: [written (box), code]}."""
+    valid = lists() if valid is None else valid
+    changes = {}
+    for target, sources in (("Model", ("BodyStyle", "Make")), ("Make", ("Model", "BodyStyle")),
+                            ("BodyStyle", ("Model", "Make"))):
+        result = results.get(target)
+        if result is None or result.value:
+            continue
+        for source in sources:
+            box = results.get(source)
+            for text in (box.raw if box is not None else []):
+                value = text.upper().strip(" .,:;|_-")
+                # a text that its own box's list holds belongs there; "RAM" is no Make code, so it moves to Model
+                if _exact(source, value, valid) or value in BODY_ONLY and target != "BodyStyle":
+                    continue
+                code = _exact(target, value, valid)
+                if code:
+                    result.value, result.reason = code, ""
+                    changes[target] = [f"{text} ({source} box)", code]
+                    break
+            if result.value:
+                break
     return changes

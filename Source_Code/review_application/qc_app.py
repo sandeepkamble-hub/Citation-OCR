@@ -66,11 +66,13 @@ class Viewer:
     """The page image: zoom, drag to move, scroll bars, magnifier."""
 
     LENS = (260, 170)
+    START_SCALE = 0.5
 
     def __init__(self, tk, ttk, parent, on_zoom=None):
         from PIL import Image, ImageTk
 
         self.Image, self.ImageTk, self.on_zoom = Image, ImageTk, on_zoom
+        self.first_view = True
         self.src, self.scale, self.photo, self.lens_photo, self.mode = None, 1.0, None, None, "page"
         self.magnifier = False
         self.box = None   # [(left, top, right, bottom)] in image pixels: where the shown value was read
@@ -101,7 +103,8 @@ class Viewer:
                 self.src = image.convert("L")  # 1-bit TIFF to grey, in memory only
         except Exception as error:
             return self.message(f"The image could not be opened ({type(error).__name__}).")
-        self.mode = "width"
+        if self.first_view:                 # owner 2026-12-18: the image starts at 50 % zoom; later images keep the chosen zoom
+            self.first_view, self.mode, self.scale = False, "free", self.START_SCALE
         self.refit()
 
     def message(self, text):

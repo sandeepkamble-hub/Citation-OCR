@@ -8,7 +8,7 @@ import re
 # internal key -> variants. "RaceEthnicity" feeds both Race and Ethnicity.
 CAPTIONS = {
     "CitationNo": ("Citation Number", "Citation No", "Citation #", "Citation"),
-    "DateOfViolation": ("Date of Violation", "Violation Date", "Date of Offense"),
+    "DateOfViolation": ("Date of Violation", "Violation Date", "Date of Offense", "Date of Volation"),   # the Culver City form prints "Volation"
     "Time": ("Time of Violation", "Violation Time", "Time"),
     "AMPM": ("AM/PM",),
     "Sex": ("Sex", "Gender"),
@@ -17,7 +17,7 @@ CAPTIONS = {
     "Height": ("Height", "Hgt", "Ht"),
     "Weight": ("Weight", "Wgt", "Wt"),
     "RaceEthnicity": ("Race/Ethnicity", "Race/Eth", "Race", "Ethnicity"),
-    "YearOfVeh": ("Year of Vehicle", "Vehicle Year", "Veh Year", "Year of Veh", "Yr of Veh", "Year", "Yr"),
+    "YearOfVeh": ("Year of Vehicle", "Vehicle Year", "Veh Year", "Year of Veh", "Yr of Veh", "R of Veh", "Of Veh", "Of Ven", "Year", "Yr"),   # "Yr. of veh." is often read as ", of veh."
     "Make": ("Vehicle Make", "Veh Make", "Make"),
     "Model": ("Vehicle Model", "Veh Model", "Model"),
     "BodyStyle": ("Body Style", "Body Type", "BodyStyle"),
@@ -31,7 +31,7 @@ OTHER_LABELS = (
     "Date of Birth", "Birth Date", "DOB", "Name", "Address", "City", "State", "Zip", "License No", "License Number",
     "Drivers License", "License", "Lic No", "Plate", "Court Date", "Court", "Officer", "Location", "Violation",
     "Speed", "Signature", "Phone", "Date", "Commercial", "Accident",
-    "Registered Owner", "Code and Section", "Description", "Location of Violation", "City/County of Occurrence",
+    "Registered Owner", "Veh Lic No", "Vehicle License", "Code and Section", "Description", "Location of Violation", "City/County of Occurrence",
 )
 
 

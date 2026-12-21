@@ -222,6 +222,9 @@ class App:
                                       fg=WHITE, activebackground="#1356b8", activeforeground=WHITE, relief="flat",
                                       padx=26, pady=7, cursor="hand2", disabledforeground="#cfd8e8")
         self.start_button.pack(side="left")
+        self.pause_button = tk.Button(actions, text="⏸  Stop", command=self.toggle_pause, font=(FONT, 10, "bold"), bg=WHITE,
+                                      relief="solid", bd=1, padx=14, pady=6, cursor="hand2", state="disabled")
+        self.pause_button.pack(side="left", padx=(10, 0))
         self.report_button = tk.Button(actions, text="⬇  Download time report", command=self.download_report,
                                        font=(FONT, 10), bg=WHITE, relief="solid", bd=1, padx=14, pady=6,
                                        cursor="hand2", state="disabled")
@@ -261,7 +264,7 @@ class App:
         table_card = self._card(main)
         table_card.pack(fill="both", expand=True)
         self.table = ttk.Treeview(table_card, columns=("image", "status", "citation"), show="headings", height=5)
-        for key, title, width in (("image", "Image", 220), ("status", "Status", 140), ("citation", "Citation number log", 300)):
+        for key, title, width in (("image", "Image", 220), ("status", "Status", 140), ("citation", "Citation number log / warnings", 300)):
             self.table.heading(key, text=title, anchor="w")
             self.table.column(key, width=width, anchor="w")
         self.table.tag_configure("ok", foreground=OK_FG)
@@ -502,6 +505,7 @@ class App:
                 "Stop?", "A batch is still being read. If you close now, no CSV is written for it. Close anyway?",
                 parent=self.root):
             return
+        run_batch.run_gate.set()
         self.root.destroy()
 
     # ---- progress
@@ -612,6 +616,8 @@ class App:
 
         self.running = False
         self.exit_code = code
+        run_batch.run_gate.set()
+        self.pause_button.configure(state="disabled", text="⏸  Stop")
         self.start_button.configure(state="normal")
         self.lock_choice(False)
         self.hide_overlay()
@@ -627,6 +633,21 @@ class App:
             self.status.configure(text="Finished with problems. Read the messages below.", fg=BAD_FG)
 
     # ---- running
+    def toggle_pause(self):
+        """Stop = wait after the image being read; Resume = carry on with the next image (nothing is lost)."""
+        if not self.running:
+            return
+        if run_batch.run_gate.is_set():
+            run_batch.run_gate.clear()
+            self.pause_button.configure(text="▶  Resume")
+            self.status.configure(text="Stopped. The image being read is finished first. Press Resume to continue.", fg=BAD_FG)
+            self.say("Stopped by the user. Press Resume to continue.")
+        else:
+            run_batch.run_gate.set()
+            self.pause_button.configure(text="⏸  Stop")
+            self.status.configure(text="Reading…", fg=MUTED)
+            self.say("Resumed.")
+
     def start(self):
         from tkinter import messagebox
 
@@ -656,6 +677,8 @@ class App:
         self.report, self.report_saved = [], None
         self.use_handwriting = bool(self.handwriting_var.get())
         self.start_button.configure(state="disabled")
+        run_batch.run_gate.set()
+        self.pause_button.configure(state="normal", text="⏸  Stop")
         self.lock_choice(True)
         self.report_button.configure(state="disabled")
         for row in self.table.get_children():

@@ -75,6 +75,65 @@ def test_extract_reads_date_time_location_and_defaults():
     assert result["CourtLocation"].value == "Y" and result["NightCourt"].value == "N"
 
 
+def test_appear_date_from_the_when_line_at_the_bottom():
+    assert phase3.parse_long_date("WHEN: Tuesday, March 30, 2027") == "033027"
+    assert phase3.parse_long_date("Sept. 5th 2026") == "090526" and phase3.parse_long_date("Feb 30, 2026") == ""
+    page = (2500, 3300)
+    same_line = [line("WHEN: Tuesday, March 30, 2027", 100, 2900, 700), line("Location of Violation", 100, 2800, 300)]
+    assert phase3.extract(same_line, page)["AppearDate"].value == "033027"
+    split = [line("WHEN:", 100, 2900, 120), line("Tuesday, March 30,2027", 260, 2905, 600)]       # caption and date apart
+    assert phase3.extract(split, page)["AppearDate"].value == "033027"
+    under = [line("WHEN:", 100, 2900, 120), line("Tuesday, March 30, 2027", 100, 2950, 600)]       # date on the next line
+    assert phase3.extract(under, page)["AppearDate"].value == "033027"
+    top_wins = [line("DATE: 10/26/2026", 100, 160, 300), line("WHEN: Tuesday, March 30, 2027", 100, 2900, 700)]
+    assert phase3.extract(top_wins, page)["AppearDate"].value == "102626"      # the top date is used when it is there
+
+
+def test_appear_date_under_respond_to_citation_before_in_the_top_box():
+    page = (2500, 3300)
+    same = [line("RESPOND TO CITATION BEFORE: DATE 03/30/2027", 100, 120, 800), line("Date of Violation", 100, 400, 250)]
+    assert phase3.extract(same, page)["AppearDate"].value == "033027"
+    split = [line("RESPOND TO CITATION BEFORE:", 100, 120, 600), line("DATE", 720, 122, 100), line("03/30/2027", 840, 120, 250)]
+    assert phase3.extract(split, page)["AppearDate"].value == "033027"
+    under = [line("RESPOND TO CITATION BEFORE", 100, 120, 600), line("03/30/2027", 110, 170, 250)]
+    assert phase3.extract(under, page)["AppearDate"].value == "033027"
+    words = [line("APPEAR DATE", 100, 120, 300), line("March 30, 2027", 100, 170, 300)]
+    assert phase3.extract(words, page)["AppearDate"].value == "033027"
+    assert phase3.extract([line("DOB 01/02/1990", 100, 120, 300)], page)["AppearDate"].value == "999999"     # a birth date is not it
+
+
+def test_badge_keeps_a_trailing_letter():                          # batch 2628SC: the badge is printed 001P
+    assert phase3.officer_badge("001P") == "001P" and phase3.officer_badge("002P") == "002P"
+    assert phase3.officer_badge("J1234") == "J1234" and phase3.officer_badge("000 123") == "000123"
+    assert phase3.officer_badge("32961 - LOCKHART, ROBERT") == "32961" and phase3.officer_badge("") == ""
+
+
+def test_street_type_read_as_bivd_is_a_boulevard():                # small L read as capital I
+    assert phase3.street_and_type("N MONTEBELLO BIVD") == ("N MONTEBELLO", "BL")
+    assert phase3.split_location("N. Montebello BIvd & Paramount BIvd (WB)") == ("N MONTEBELLO", "BL", "PARAMOUNT", "BL")
+    assert phase3.split_location("Garfield Ave and Beverly BIvd (EB)") == ("GARFIELD", "AV", "BEVERLY", "BL")
+
+
+def test_month_misread_by_a_letter_is_still_a_date():
+    for text in ("WHEN: Date: Friday, Aoril 2, 2027", "WHEN: Date: Friday, Apri! 2, 2027", "WHEN: Date: Friday, Apri) 2, 2027"):
+        assert phase3.parse_long_date(text) == "040227"
+    assert phase3.parse_long_date("Mailing 13 2026") == ""             # not a month
+
+
+def test_captions_misread_by_a_letter_and_the_officer_row_without_its_caption():
+    page = (2150, 5550)
+    for caption in ("Localion of violation at", "_ocation of violation at"):      # batch 2628SC images 2, 33 and 18, 49
+        lines = [line(caption, 250, 2150, 900), line("N. Garfield and Via Campo (EB)", 250, 2198, 800),
+                 line("City/Counly of Occurrence", 1190, 2150, 800), line("Montebello/Los Angeles", 1190, 2198, 700)]
+        got = phase3.extract(lines, page)
+        assert (got["ViolationSt"].value, got["ViolationCrossSt"].value) == ("N GARFIELD", "VIA CAMPO")
+        assert got["ViolationCity"].value != "" and got["ViolationCity"].reason in ("", "city_not_found")
+    caption_missing = [line("Sam TESTER", 600, 2640, 400), line("001P", 1758, 2646, 120), line("ID NO.", 1750, 2724, 150),
+                       line("12/03/2026", 255, 2640, 300)]                      # no DECLARANT line: name is on the badge's row
+    got = phase3.extract(caption_missing, page)
+    assert got["OfficerLastName"].value == "TESTER" and got["OfficerBadge"].value == "001P"
+
+
 def test_missing_date_is_999999():
     assert phase3.extract([line("Location of Violation", 100, 800)], (2500, 3300))["AppearDate"].value == "999999"
 
@@ -102,10 +161,10 @@ def test_check_boxes_ticked_and_empty():
     assert results["NameOfTheCourt"].value == "" and results["AddressOfTheCourt"].value == ""   # no court block on the page
 
 
-def test_header_row_has_the_owners_defaults(tmp_path):
+def test_header_row_is_blank_except_batch_and_image(tmp_path):
     row, record = phase3_step.process_image(lambda *a, **k: None, tmp_path / "00000000.TIF", "B1")
-    assert row["ViolationCity"] == "CTY" and row["AppearDate"] == "999999"
-    assert row["AppearInCourt"] == "0" and row["RespondToCitationBefore"] == "0"
+    assert row["BatchNumber"] == "B1" and row["ImageNumber"] == "00000000"
+    assert not any(row[name] for name in phases.PHASE3_FIELDS)       # no CTY, 999999 or 0 on the header image
     assert record["document_type"] == "batch_header"
 
 
@@ -218,8 +277,13 @@ def test_qc_and_accuracy_work_phase_wise(tmp_path):
     assert tuple(qc.load_ocr_csv(qc_csv)[0]) == phases.PHASE3_COLUMNS
     # accuracy: found only in the Phase 3 folders, compared on the 20 fields
     pairs = {e["batch"]: e for e in ac.available_pairs(ocr, qcroot, tmp_path, final_root=tmp_path, phase="Phase 3")}
-    assert pairs["B1"]["ready"] and not pairs["B1"]["ready_final"]              # no Final output file layout for Phase 3
+    assert pairs["B1"]["ready"] and not pairs["B1"]["ready_final"]              # no Final output file for B1 in this folder
     assert not any(e["ready"] for e in ac.available_pairs(ocr, qcroot, tmp_path, final_root=tmp_path))   # Phase 1: no QC file yet
     result = ac.load_pair(pairs["B1"])
     stats = {s["field"]: s for s in ac.field_stats(result["pairs"])}
     assert len(stats) == 20 and stats["Area"]["changed"] == 1 and stats["ViolationSt"]["changed"] == 0
+
+
+def test_via_misread_as_vla():
+    assert phase3.street_and_type("VLA CAMPO")[0] == "VIA CAMPO"
+    assert phase3.street_and_type("VLADIMIR ST")[0] == "VLADIMIR"

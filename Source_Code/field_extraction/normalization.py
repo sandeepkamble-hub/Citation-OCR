@@ -6,6 +6,7 @@ differs from them in two documented ways:
 - Free text: a slash is kept, never removed (owner instruction for Step 1).
 No length limits are applied to free-text or Class values.
 """
+import datetime
 import re
 import sys
 from pathlib import Path
@@ -15,6 +16,7 @@ import field_scoring as rules  # noqa: E402
 
 FREE_TEXT = rules.FREE_TEXT_FIELDS
 UNSUPPORTED, NOT_COVERED, BAD_CHARACTERS = "unsupported_format", "no_approved_rule", "unsupported_characters"
+CLASS_NON_COMMERCIAL = "class_non_commercial_left_blank"
 PRINTED_CHOICES = "conflicting_values"
 AMPM_VALUES = {"A": "A", "AM": "A", "P": "P", "PM": "P"}
 AMPM_LIKE = r"[AaPp]\.?(?:\s?[Mm]\.?)?"   # looks like AM/PM; only AMPM_VALUES are accepted
@@ -31,10 +33,10 @@ def looks_like_ampm(text):
 
 def split_time(text):
     """(time, ampm, time reason, ampm reason). An unsupported AM/PM form does not stop the time being used."""
-    found = re.fullmatch(r"(\d{1,2}\s?:?\s?\d{2})\s*(.*)", text.strip())
+    found = re.fullmatch(r"(\d{1,2}\s?[:.]?\s?\d{2})\s*(.*)", text.strip())   # a full stop for the colon: "10.57" (2026-12-18)
     if not found or not re.fullmatch(rf"(?:\s*/?\s*{AMPM_LIKE})*", found[2]):
         return "", "", UNSUPPORTED, ""
-    value = rules.normalize("Time", re.sub(r"\s", "", found[1]))
+    value = rules.normalize("Time", re.sub(r"\s", "", found[1]).replace(".", ":"))
     if value == rules.NOT_COVERED:
         return "", "", NOT_COVERED, ""
     if not value:
@@ -65,18 +67,45 @@ def _weight_unit(text):
 def parse(field, text):
     """(value, reason) for a single field. Not used for Time, AMPM, Race/Ethnicity or CitationNo."""
     text = text.strip()
+    if field in ("Hair", "Eyes") and re.match(r"(FEMALE|MALE)[A-Za-z]{3,}", text, re.I):   # Sex printed in front: "FEMALEBROWN"
+        text = re.sub(r"^(FEMALE|MALE)", "", text, flags=re.I)
+    if field == "BodyStyle":   # "4 door Automob!te": the door count is the body style
+        door = re.match(r"\s*([234])\s*-?\s*DO+[RA]{1,2}\b", text, re.I)
+        if door:
+            return door[1] + "D", ""
     if field in FREE_TEXT:
         return _free_text(text)
     if field in ("Weight", "DateOfViolation", "Height"):
         text = text.strip(" -_.:|,;")   # table lines and specks the OCR reads next to a value ("160-")
     if field == "Weight":
         text = _weight_unit(text)
+    if field == "Sex":   # owner 2026-12-18: a text that starts with FEMALE or MALE is F or M ("FEMALEBROWN" -> F)
+        word = re.match(r"\W*(FEMALE|MALE)", text, re.I)
+        if word:
+            return word[1][0].upper(), ""
+    if field == "Class" and re.match(r"\W*[Il|]?\s*C\s*NON", text, re.I):
+        return "", CLASS_NON_COMMERCIAL   # owner 2026-12-18: "C NON COM" / "C NON-COMMERCIAL" printed -> Class stays blank
+    if field == "Height":   # "5.08" for 5-08
+        text = re.sub(r"^([3-8])\s*\.\s*(\d{1,2})$", r"\1-\2", text)
     value = rules.normalize(field, text)  # Class: first alphabetic character, as approved
     if field == "DateOfViolation" and (not value or value == rules.NO_DATE) and re.search(r"\d\.\d", text):
         value = rules.normalize(field, re.sub(r"(?<=\d)\.(?=\d)", "", text))   # "1.1/18/26": a speck inside a digit pair
     if not value or (field == "DateOfViolation" and value == rules.NO_DATE):
         return "", UNSUPPORTED
     return value, ""
+
+
+def not_future_year(value, today=None):
+    """Owner rule 2026-12-21: the year of the date of violation is never in the future. A later year (a misread such as
+    28 for 26) becomes the current year. value is MMDDYY; "" when the date does not exist in the current year."""
+    year = (today or datetime.date.today()).year
+    if not re.fullmatch(r"\d{6}", value) or value == rules.NO_DATE or int(value[4:]) <= year % 100:
+        return value
+    try:
+        datetime.date(year, int(value[:2]), int(value[2:4]))
+    except ValueError:
+        return ""
+    return value[:4] + f"{year % 100:02d}"
 
 
 def race_ethnicity(variant, text):

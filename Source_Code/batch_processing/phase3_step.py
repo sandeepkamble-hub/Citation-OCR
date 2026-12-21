@@ -7,7 +7,7 @@ import extractor
 import phase3
 import phases
 
-HEADER_STEM = "00000000"   # the batch header image: not read; the row holds the sheet's defaults (CTY, 999999, 0, 0)
+HEADER_STEM = "00000000"   # the batch header image: not read; its row is blank except the batch and image numbers
 
 
 def default_row(batch, image):
@@ -51,7 +51,9 @@ def process_image(read_tiff, path, batch, min_score=extractor.MIN_SCORE):
     """(csv row, internal record)."""
     image = Path(path).stem
     row = default_row(batch, image)
-    if image == HEADER_STEM:
+    if image == HEADER_STEM:   # batch header: no OCR, blank row (only the batch and image numbers), as in Phase 1
+        row = {name: "" for name in phases.PHASE3.columns}
+        row.update(BatchNumber=batch, ImageNumber=image)
         return row, {"image": Path(path).name, "document_type": "batch_header", "status": "ok",
                      "citation_log": "batch header (not read)", "warnings": [], "fields": {}, "raw_ocr": []}
     record = {"image": Path(path).name, "document_type": cfg.DOCUMENT_TYPE_DEFAULT, "status": "ok", "citation_log": "",
@@ -84,4 +86,6 @@ def process_image(read_tiff, path, batch, min_score=extractor.MIN_SCORE):
         row = default_row(batch, image)
     for name in phases.PHASE3.columns[2:]:
         row[name] = row[name].upper()
+    # Phase 3 has no citation number: the window's log column shows the field warnings instead
+    record["citation_log"] = "; ".join(record["warnings"])
     return row, record

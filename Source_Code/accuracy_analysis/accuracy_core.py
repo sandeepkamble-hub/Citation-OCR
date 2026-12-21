@@ -39,7 +39,33 @@ FINAL_LAYOUT = {
 }
 FINAL_FIELDS = tuple(f for f in FIELDS if f in FINAL_LAYOUT)
 NOT_IN_FINAL = tuple(f for f in FIELDS if f not in FINAL_LAYOUT)   # Traffic, NonTraffic: nothing to compare with
-REPORT_COLUMNS = ("Batch", "Field", "ImagesCompared", "Correct", "Changed", "FieldAccuracyPercent",
+
+# Phase 3 fields in the same Final output record (same position sheet). Fields without a position in the sheet (Court
+# Location, Signature, the three check boxes, Name / Address of the court) cannot be compared with the Final output.
+FINAL_LAYOUT_PHASE3 = {
+    "ViolationCity": (466, 471), "ViolationSt": (716, 727), "StreetType": (728, 729), "ViolationCrossSt": (730, 741),
+    "CrossStreetType": (742, 743), "AppearDate": (380, 385), "AppearInCourtAt": (937, 940), "OfficerBadge": (650, 679),
+    "OfficerLastName": (530, 649), "Area": (714, 715), "Division": (525, 526), "Details": (527, 528),
+    "ToBeNotified": (1351, 1351), "NightCourt": (1353, 1353),
+}
+FINAL_LAYOUT_BY_PHASE = {phases.PHASE1.name: FINAL_LAYOUT, phases.PHASE3.name: FINAL_LAYOUT_PHASE3}
+
+
+def _phase_of(phase):
+    return phases.PHASE1 if phase is None else phases.get(phase) if isinstance(phase, str) else phase
+
+
+def final_fields(phase=None):
+    """The fields of the phase that have a position in the Final output record."""
+    phase = _phase_of(phase)
+    layout = FINAL_LAYOUT_BY_PHASE[phase.name]
+    return tuple(f for f in phase.columns[2:] if f in layout)
+
+
+def not_in_final(phase=None):
+    phase = _phase_of(phase)
+    return tuple(f for f in phase.columns[2:] if f not in FINAL_LAYOUT_BY_PHASE[phase.name])
+REPORT_COLUMNS = ("Phase", "Batch", "Field", "ImagesCompared", "Correct", "Changed", "FieldAccuracyPercent",
                   "FieldAccuracyWhereAValueExistsPercent", "CharacterAccuracyPercent")
 
 
@@ -79,7 +105,7 @@ def find_final_files(final_root):
 def available_pairs(ocr_root, qc_root, images_root, final_root=None, phase=None):
     """One entry per batch that has an OCR CSV and/or a QC Over CSV of the phase. `ready` = both exist.
     Images are looked for in the images folder, and also directly under the Citations_new folder (<Batch> sub-folder).
-    The Final output file only exists for Phase 1 (its layout is the Phase 1 layout), so `ready_final` is False otherwise."""
+    The Final output file (one per batch name, all phases in one record) is read with the phase's own positions."""
     phase = phases.get(phase) if isinstance(phase, str) or phase is None else phase
     ocr, qcs = qb.find_ocr_csvs(ocr_root, phase), find_qc_csvs(qc_root, phase)
     folders = dict(qb.find_image_folders(cfg.CITATIONS_ROOT))   # C:\Citations_new\<Batch>
@@ -92,7 +118,7 @@ def available_pairs(ocr_root, qc_root, images_root, final_root=None, phase=None)
         entries.append({"batch": batch, "ocr": ocr_path, "ocr_date": ocr_date, "qc": qc_path, "qc_date": qc_date,
                         "images": folders.get(batch), "ready": bool(ocr_path and qc_path),
                         "final": finals.get(final_batch_name(batch).lower()),
-                        "ready_final": phase is phases.PHASE1 and bool(ocr_path and finals.get(final_batch_name(batch).lower())),
+                        "ready_final": bool(ocr_path and finals.get(final_batch_name(batch).lower())),
                         "phase": phase.name})
     return entries
 
@@ -114,9 +140,12 @@ def edit_distance(a, b):
 
 
 # ------------------------------------------------------------------ the Final output file
-def read_final(path, batch):
-    """(rows, skipped): the data records of a Final output file as 23-column rows. `skipped` counts the lines that are
-    the batch header record or not a full-length record. Fields the file does not hold stay blank."""
+def read_final(path, batch, phase=None):
+    """(rows, skipped): the data records of a Final output file as rows with the phase's columns (Phase 1: 23).
+    `skipped` counts the lines that are the batch header record or not a full-length record. Fields the file does not
+    hold stay blank."""
+    phase = _phase_of(phase)
+    layout = FINAL_LAYOUT_BY_PHASE[phase.name]
     try:
         text = Path(path).read_bytes().decode("latin-1")     # one byte = one character, so the positions hold
     except OSError:
@@ -129,9 +158,9 @@ def read_final(path, batch):
         if image.lower() == HEADER_STEM or len(line) < FINAL_RECORD_LENGTH:
             skipped += 1
             continue
-        row = {name: "" for name in cfg.COLUMNS}
+        row = {name: "" for name in (cfg.COLUMNS if phase is phases.PHASE1 else phase.columns)}
         row.update(BatchNumber=batch, ImageNumber=image)
-        for field, (start, end) in FINAL_LAYOUT.items():
+        for field, (start, end) in layout.items():
             row[field] = line[start - 1:end].strip()
         rows.append(row)
     if not rows:
@@ -139,15 +168,18 @@ def read_final(path, batch):
     return rows, skipped
 
 
-def final_compare_value(field, value):
+def final_compare_value(field, value, phase=None):
     """A value as it is compared with the Final output: upper case, cut to the Final output field width, and the
-    'no value' forms made equal (date 999999 = blank; height / weight 000 = blank)."""
+    'no value' forms made equal (date 999999 = blank; height / weight 000 = blank; Phase 3: Area / Division 99 = blank)."""
+    phase = _phase_of(phase)
     text = (value or "").strip().upper()
-    if field == "DateOfViolation" and text == cfg.NO_DATE:
+    if field in ("DateOfViolation", "AppearDate") and text == cfg.NO_DATE:
         text = ""
     if field in ("Height", "Weight") and text == "000":
         text = ""
-    start, end = FINAL_LAYOUT[field]
+    if phase is phases.PHASE3 and field in ("Area", "Division") and text == "99":
+        text = ""
+    start, end = FINAL_LAYOUT_BY_PHASE[phase.name][field]
     return text[: end - start + 1].strip()
 
 
@@ -203,9 +235,10 @@ def load_pair(entry, only_checked=False, mode="qc"):
     CSV. mode "final": OCR CSV against the Final output text file."""
     ocr_rows = qc.load_ocr_csv(entry["ocr"])
     if mode == "final":
-        final_rows, header_lines = read_final(entry["final"], entry["batch"])
-        result = compare_batch(entry["batch"], ocr_rows, final_rows, fields=FINAL_FIELDS,
-                               normalizer=final_compare_value)
+        phase = _phase_of(entry.get("phase"))
+        final_rows, header_lines = read_final(entry["final"], entry["batch"], phase)
+        result = compare_batch(entry["batch"], ocr_rows, final_rows, fields=final_fields(phase),
+                               normalizer=lambda field, value: final_compare_value(field, value, phase))
         result["skipped"]["header_records"] = header_lines
         return result
     qc_rows = qc.load_ocr_csv(entry["qc"])
@@ -265,7 +298,28 @@ def select_pairs(pairs, only_changed):
 
 
 # ------------------------------------------------------------------ report file
-def write_report(path, stats_by_batch, total_stats):
+def write_changes_report(path, pairs, other_name="Final output", phase=""):
+    """A CSV of only the images that have a change: one line for every changed field of every such image, with the batch
+    number, the image name, the field, the OCR value and the Final output (or QC) value. Never overwrites a file."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    final, n = path, 1
+    while final.exists():
+        n += 1
+        final = path.with_name(f"{path.stem}_{n}{path.suffix}")
+    temp = final.with_name(final.name + ".tmp")
+    other_column = "FinalOutputValue" if other_name == "Final output" else "QCValue"
+    with open(temp, "w", newline="", encoding="utf-8-sig") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["BatchNumber", "ImageName", "Field", "OCRValue", other_column, "Phase"])
+        for pair in pairs:
+            for field in pair["changed"]:
+                writer.writerow([pair["batch"], pair["image"], field, pair["ocr"].get(field, ""), pair["qc"].get(field, ""), phase])
+    os.replace(temp, final)
+    return final
+
+
+def write_report(path, stats_by_batch, total_stats, phase=""):
     """A CSV with the accuracy of every field for every batch, then for all of them together. Never overwrites."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -276,14 +330,14 @@ def write_report(path, stats_by_batch, total_stats):
     temp = final.with_name(final.name + ".tmp")
 
     def line(batch, s):
-        return {"Batch": batch, "Field": s["field"], "ImagesCompared": s["compared"], "Correct": s["correct"],
+        return {"Phase": phase, "Batch": batch, "Field": s["field"], "ImagesCompared": s["compared"], "Correct": s["correct"],
                 "Changed": s["changed"], "FieldAccuracyPercent": s["field_accuracy"],
                 "FieldAccuracyWhereAValueExistsPercent": s["value_accuracy"],
                 "CharacterAccuracyPercent": s["char_accuracy"]}
 
     def average(batch, stats):
         head = summary(stats, [])
-        return {"Batch": batch, "Field": "AVERAGE OF ALL FIELDS",
+        return {"Phase": phase, "Batch": batch, "Field": "AVERAGE OF ALL FIELDS",
                 "FieldAccuracyPercent": head.get("average_field_accuracy", ""),
                 "FieldAccuracyWhereAValueExistsPercent": head.get("average_value_accuracy", ""),
                 "CharacterAccuracyPercent": head.get("average_char_accuracy", "")}

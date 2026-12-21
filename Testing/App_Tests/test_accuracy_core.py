@@ -97,12 +97,13 @@ def test_finding_pairs_and_loading(tmp_path):
 def test_report_file(tmp_path):
     pairs = sample_pairs()["pairs"]
     stats = ac.field_stats(pairs)
-    path = ac.write_report(tmp_path / "r" / "Accuracy.csv", {"B": stats}, stats)
+    path = ac.write_report(tmp_path / "r" / "Accuracy.csv", {"B": stats}, stats, "Phase 3")
     again = ac.write_report(tmp_path / "r" / "Accuracy.csv", {"B": stats}, stats)
     assert again != path and path.read_bytes().startswith(b"\xef\xbb\xbf")
     with open(path, newline="", encoding="utf-8-sig") as h:
         lines = list(csv.DictReader(h))
     assert len(lines) == 22 and lines[-1]["Field"] == "AVERAGE OF ALL FIELDS"
+    assert {l["Phase"] for l in lines} == {"Phase 3"}                  # the phase name is in every line
     assert lines[-1]["FieldAccuracyPercent"] == str(ac.summary(stats, pairs)["average_field_accuracy"])
 
 
@@ -174,6 +175,52 @@ def test_read_final_and_compare(tmp_path):
     stats = {s["field"]: s for s in ac.field_stats(result["pairs"])}
     assert len(stats) == 19 and "Traffic" not in stats and stats["Hair"]["field_accuracy"] == 50.0
     assert ac.NOT_IN_FINAL == ("Traffic", "NonTraffic")
+
+
+def test_phase3_final_output_uses_the_phase3_positions(tmp_path):
+    import phases
+    line = list(" " * ac.FINAL_RECORD_LENGTH)
+    line[:12] = list("00000001.TIF")
+    for name, value in dict(ViolationCity="LA", AppearDate="022227", OfficerLastName="TESTOZA", OfficerBadge="000123",
+                            Area="99", ViolationSt="WEST I 10 SA", AppearInCourtAt="0830", NightCourt="N").items():
+        start, end = ac.FINAL_LAYOUT_PHASE3[name]
+        line[start - 1:end] = list(value.ljust(end - start + 1))
+    path = tmp_path / "2516SC.txt"
+    path.write_bytes(("00000000.TIF".ljust(283) + "\r\n" + "".join(line)).encode("latin-1"))
+    rows, skipped = ac.read_final(path, "2516SC", "Phase 3")
+    assert skipped == 1 and tuple(rows[0]) == phases.PHASE3_COLUMNS
+    assert rows[0]["ViolationCity"] == "LA" and rows[0]["AppearInCourtAt"] == "0830" and rows[0]["OfficerBadge"] == "000123"
+    ocr = [dict.fromkeys(phases.PHASE3_COLUMNS, "") | {"BatchNumber": "2516SC", "ImageNumber": "00000001",
+           "ViolationCity": "LA", "AppearDate": "022227", "OfficerLastName": "TESTOSA", "Area": "", "ViolationSt": "WEST I 10 SA"}]
+    fields = ac.final_fields("Phase 3")
+    result = ac.compare_batch("2516SC", ocr, rows, fields=fields, normalizer=lambda f, v: ac.final_compare_value(f, v, "Phase 3"))
+    assert result["pairs"][0]["changed"] == ["AppearInCourtAt", "OfficerBadge", "OfficerLastName", "NightCourt"]   # Area 99 = blank; city, date, street match
+    assert ac.not_in_final("Phase 3") == ("CourtLocation", "Signature", "AppearInCourt", "RespondToCitationBefore",
+                                          "NameOfTheCourt", "AddressOfTheCourt")
+    assert ac.final_compare_value("AppearDate", "999999", "Phase 3") == ""
+
+
+def test_the_real_phase3_final_sample_is_readable():
+    path = Path(__file__).resolve().parents[2] / "Requirements" / "Phase 3" / "Images & final output & Sample output" / "2516SC.txt"
+    if not path.is_file():
+        import pytest
+        pytest.skip("Phase 3 sample not found")
+    rows, skipped = ac.read_final(path, "2516SC", "Phase 3")
+    assert skipped >= 1 and len(rows) > 50
+    assert rows[0]["ViolationCity"] == "LA" and rows[0]["OfficerLastName"] and rows[0]["AppearInCourtAt"] == "0830"
+
+
+def test_changed_images_report(tmp_path):
+    ocr = [row("B1", "00000001", Hair="BRN", Make="TOYOTA"), row("B1", "00000002", Sex="M"), row("B1", "00000003", Eyes="BLU")]
+    other = [row("B1", "00000001", Hair="BRO", Make="TOYOTA"), row("B1", "00000002", Sex="M"), row("B1", "00000003", Eyes="BRO")]
+    pairs = ac.compare_batch("B1", ocr, other)["pairs"]
+    path = ac.write_changes_report(tmp_path / "out" / "changed.csv", [p for p in pairs if p["changed"]], "Final output", "Phase 1")
+    with open(path, newline="", encoding="utf-8-sig") as handle:
+        lines = list(csv.reader(handle))
+    assert lines[0] == ["BatchNumber", "ImageName", "Field", "OCRValue", "FinalOutputValue", "Phase"]
+    assert lines[1:] == [["B1", "00000001", "Hair", "BRN", "BRO", "Phase 1"], ["B1", "00000003", "Eyes", "BLU", "BRO", "Phase 1"]]   # image 2 has no change
+    again = ac.write_changes_report(tmp_path / "out" / "changed.csv", [], "QC")           # never overwrites
+    assert again.name == "changed_2.csv" and again.read_text(encoding="utf-8-sig").startswith("BatchNumber,ImageName,Field,OCRValue,QCValue,Phase")
 
 
 def test_final_batch_name_and_pairs(tmp_path):

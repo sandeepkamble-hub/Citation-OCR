@@ -432,6 +432,17 @@ def test_accuracy_window(tmp_path, tk_root, monkeypatch):
     assert app.viewer.src is not None                                                  # the image is shown
     changed_rows = [r for r in app.compare_table.get_children() if "changed" in app.compare_table.item(r, "tags")]
     assert len(changed_rows) == 1
+    table = app.compare_table
+    assert table.get_children()[0] == changed_rows[0]                                 # the field in red is first
+    app.sort_clicked(table, "field")                                                  # sorted by name: red stays on top
+    names = [table.set(r, "field") for r in table.get_children()]
+    assert names[0] == "Weight" and names[1:] == sorted(names[1:], key=str.upper)
+    app.only_changed.set(False)
+    app.fill_images()
+    app.sort_clicked(app.image_table, "count")
+    app.sort_clicked(app.image_table, "count")                                        # second click: most changes first
+    counts = [int(app.image_table.set(r, "count")) for r in app.image_table.get_children()]
+    assert counts == sorted(counts, reverse=True) and counts[0] == 1
     weight = next(s for s in app.total_stats if s["field"] == "Weight")
     assert weight["field_accuracy"] == 66.67
     saved = ac.write_report(tmp_path / "rep.csv", app.stats_by_batch, app.total_stats)
@@ -595,7 +606,9 @@ def test_qc_and_accuracy_windows_choose_the_phase(tmp_path, tk_root, monkeypatch
     aapp.mode_var.set("final")
     aapp.phase_var.set("Phase 3")
     aapp.refresh_batches()
-    assert aapp.mode_var.get() == "qc" and str(aapp.mode_buttons["final"].cget("state")) == "disabled"   # no Final output for Phase 3
+    assert aapp.mode_var.get() == "final" and str(aapp.mode_buttons["final"].cget("state")) == "normal"   # Final output works for Phase 3 too
+    aapp.mode_var.set("qc")
+    aapp.refresh_batches()
     aapp.select_all()
     aapp.analyse()
     assert len(aapp.pairs) == 2 and len(aapp.total_stats) == 20
