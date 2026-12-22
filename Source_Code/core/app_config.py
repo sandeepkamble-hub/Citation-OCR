@@ -11,6 +11,9 @@ COMPANY_NAME = "Prodocs Solutions Limited"
 # QC Over\<date>\<batch>_QC_Over.csv. Logs holds the internal OCR details (personal data: keep on company PCs).
 CITATIONS_ROOT = Path("C:/Citations_new")
 DATA_DIR = CITATIONS_ROOT
+# Central folder of the company network (owner, 2026-12-22): Final Output, Images and OCR Output of the batches that are
+# quality checked. Only the Accuracy Analysis application can read from it (as a second source next to the local folder).
+CENTRAL_ROOT = Path(r"\\172.20.1.152\Citation_OCR_Process\Quality Check")
 IMAGES_DIR = DATA_DIR / "Images"
 PRODUCTION_CSV_DIR = DATA_DIR / "OCR Output"
 QC_OVER_DIR = DATA_DIR / "QC Over"

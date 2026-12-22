@@ -102,13 +102,13 @@ def find_final_files(final_root):
         return {}
 
 
-def available_pairs(ocr_root, qc_root, images_root, final_root=None, phase=None):
+def available_pairs(ocr_root, qc_root, images_root, final_root=None, phase=None, local_images=True):
     """One entry per batch that has an OCR CSV and/or a QC Over CSV of the phase. `ready` = both exist.
     Images are looked for in the images folder, and also directly under the Citations_new folder (<Batch> sub-folder).
     The Final output file (one per batch name, all phases in one record) is read with the phase's own positions."""
     phase = phases.get(phase) if isinstance(phase, str) or phase is None else phase
     ocr, qcs = qb.find_ocr_csvs(ocr_root, phase), find_qc_csvs(qc_root, phase)
-    folders = dict(qb.find_image_folders(cfg.CITATIONS_ROOT))   # C:\Citations_new\<Batch>
+    folders = dict(qb.find_image_folders(cfg.CITATIONS_ROOT)) if local_images else {}   # C:\Citations_new\<Batch> (local source only)
     folders.update(qb.find_image_folders(images_root))      # the chosen images folder wins
     finals = find_final_files(final_root if final_root is not None else cfg.FINAL_OUTPUT_DIR)
     entries = []
@@ -291,6 +291,39 @@ def summary(stats, pairs):
             "average_char_accuracy": round(sum(s["char_accuracy"] for s in stats) / len(stats), 2),
             "pooled_char_accuracy": _percent(chars - edits, chars),
             "changed_values": sum(s["changed"] for s in stats)}
+
+
+def day_summary(pairs, day_of, start=None, end=None):
+    """Accuracy day by day and for the whole date range (owner 2026-12-22).
+    `day_of` = {batch: 'YYYY-MM-DD'} (the date of the batch's OCR CSV); start / end are optional dates (both included).
+    Returns {'days': [{'day', 'images', 'stats', 'average'}] oldest first, 'range': {'images', 'stats', 'average'} or None}."""
+    from datetime import datetime
+
+    def in_range(text):
+        if start is None and end is None:
+            return True
+        try:
+            day = datetime.strptime(text, "%Y-%m-%d").date()
+        except ValueError:
+            return False
+        return (start is None or day >= start) and (end is None or day <= end)
+
+    groups = {}
+    for pair in pairs:
+        day = day_of.get(pair["batch"], "")
+        if in_range(day):
+            groups.setdefault(day, []).append(pair)
+
+    def block(day, group):
+        stats = field_stats(group)
+        head = summary(stats, group)
+        return {"day": day, "images": len(group), "batches": len({p["batch"] for p in group}), "stats": stats,
+                "average": head["average_field_accuracy"], "char_average": head["average_char_accuracy"],
+                "changed_images": head["changed_images"]}
+
+    days = [block(day, groups[day]) for day in sorted(groups)]
+    chosen = [p for day in sorted(groups) for p in groups[day]]
+    return {"days": days, "range": block("", chosen) if chosen else None}
 
 
 def select_pairs(pairs, only_changed):

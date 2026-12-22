@@ -42,7 +42,7 @@ recommendations and open decisions. It changes no approved rule. Details and tab
 - Open: Height crop re-read, Model code rule, AM/PM boxes, Montebello/LAPD layout steps, handwriting.
 
 ## Rules that stay in force
-- Local processing only; no cloud OCR/AI/GPU rental; no use of server 172.20.1.152; app blocks network while reading.
+- Local processing only; no cloud OCR/AI/GPU rental; no use of server 172.20.1.152 except the Quality Check folder (\\172.20.1.152\Citation_OCR_Process\Quality Check), read only by the Accuracy exe; app blocks network while reading.
 - No new package (onnxruntime-gpu, OpenVINO, etc.) without owner approval. No rule change without owner approval.
 - Learning Application (planned, not built): learns layouts and positions from images with NO OCR; no written-to-code mappings (owner decision); weekly rebuild with learned layouts. Prototype: `Source_Code/layout_learning/layout_learner.py`.
 

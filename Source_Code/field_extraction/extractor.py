@@ -89,6 +89,8 @@ def caption_candidates(lines, key):
                 continue
             until = line.found[i + 1][0] if i + 1 < len(line.found) else len(line.text)
             rest = _clean(re.sub(FORMAT_HINT, " ", line.text[end:until]))
+            if key == "DateOfViolation" and len(re.sub(r"\W", "", rest)) < 3:
+                rest = ""   # a stray mark after the caption ("(mm/dd/yy)1") is not a date; look below (owner 2026-12-22)
             if rest:  # the value is on the caption's own line: do not look elsewhere
                 yield variant, [(rest, line.score, line)]
                 continue
@@ -233,7 +235,8 @@ def citation_like(text):
     compact = text.replace(" ", "")
     if re.search(r"[A-Za-z]\s+[A-Za-z]{2}\s+\d{5}$", text):
         return ""  # city, state and postal code
-    if not re.fullmatch(r"[A-Za-z0-9\-]{5,20}", compact) or sum(c.isdigit() for c in compact) < 3:
+    chp_format = re.fullmatch(r"\d[A-Za-z]{3}\d[A-Za-z]{3}", compact)   # 7HCL0HBR: only two digits (owner 2026-12-22)
+    if not re.fullmatch(r"[A-Za-z0-9\-]{5,20}", compact) or (sum(c.isdigit() for c in compact) < 3 and not chp_format):
         return ""
     if re.fullmatch(r"\d{1,2}-\d{1,2}-\d{2,4}|\d{5}-\d{4}|\d{3}-\d{3}-\d{4}|\d{3}-\d{4}", compact):
         return ""  # date, postal code or telephone number
@@ -329,13 +332,36 @@ def _trailing_numbers(lines):
     return extra
 
 
+OFFICER_LABEL = re.compile(r"(?<![A-Za-z])(SERIAL\s*NO|I\.?\s?D\.?\s*NO|BADGE)", re.I)
+DRIVER_LICENCE_LABEL = re.compile(r"driver|d\.?\s?l\.?\s*(no|number)", re.I)
+
+
+def _drop_officer_and_licence(lines):
+    """Owner 2026-12-22: the officer Serial No. / I.D. No. and the driver's licence number are never the citation number.
+    A line printed just above an officer label, or just below a driver's-licence label, is removed for the citation number."""
+    officer = [l for l in lines if OFFICER_LABEL.search(l.text)]
+    licence = [l for l in lines if DRIVER_LICENCE_LABEL.search(l.text) and re.search(r"[a-zü]icen[sc]e", l.text, re.I)]
+
+    def overlaps(a, b):
+        return min(a.right, b.right) - max(a.left, b.left) > 0
+
+    def drop(o):
+        if any(o is l for l in officer + licence) or not re.search(r"\d", o.text):
+            return False
+        if any(overlaps(o, l) and -0.5 * l.height <= l.top - o.bottom <= 2.0 * l.height for l in officer):
+            return True
+        return any(overlaps(o, l) and -0.6 * l.height <= o.top - l.bottom <= 2.5 * l.height for l in licence)
+
+    return [o for o in lines if not drop(o)]
+
+
 def _citation(lines, page_size, min_score):
     """(Result, log code). Top-right and bottom-right of the page are compared, as approved.
 
     The top number is the value whenever one exists. The lower area is compared with it only through texts that can be
     a copy of it (_relation); other lower-area text is kept in the candidates but is not a lower number.
     """
-    lines = _drop_pin(lines)
+    lines = _drop_officer_and_licence(_drop_pin(lines))
     captioned = {id(source): text for _, near in caption_candidates(lines, "CitationNo") for text, _, source in near}
     caption_found = any(key == "CitationNo" for line in lines for _, _, key, _ in line.found)
 
@@ -357,6 +383,13 @@ def _citation(lines, page_size, min_score):
         if len(good) > 1:   # a 5-digit postal code printed just under the number is not a second citation number (2026-12-18)
             lettered = {k: v for k, v in good.items() if not re.fullmatch(r"\d{5}", v)}
             good = lettered or good
+        if name == "top" and len(good) > 1:
+            # Glendale form (owner 2026-12-22): the driver's licence number (letter + digits, a caption of its own) is printed far
+            # below the citation number at the very top. When the caption was not read, the number far above the rest wins.
+            ranked = sorted((c for c in chosen if c["score"] >= min_score and c["value"].upper() in good), key=lambda c: c["y"])
+            if ranked and all(c["y"] - ranked[0]["y"] > 0.05 for c in ranked[1:]) \
+                    and all(re.fullmatch(r"[A-Za-z]\d{6,7}", c["value"]) for c in ranked):
+                good = {ranked[0]["value"].upper(): ranked[0]["value"]}
         goods[name] = list(good.values())
         reasons += [LOW_CONFIDENCE for c in chosen if c["score"] < min_score]
         reasons += [c["rule"] for c in here if c["rule"]]

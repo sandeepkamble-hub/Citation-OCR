@@ -244,3 +244,36 @@ def test_the_real_final_files_are_readable():
     for path in files:
         rows, skipped = ac.read_final(path, path.stem)
         assert skipped >= 1 and len(rows) > 50 and all(len(r["ImageNumber"]) == 8 for r in rows)
+
+
+def test_central_folder_keeps_ocr_csvs_directly_in_the_folder(tmp_path):
+    """Central source (owner 2026-12-22): OCR Output holds <Batch>_Phase 1.csv without date or phase folders."""
+    ocr, final, images = tmp_path / "OCR Output", tmp_path / "Final Output", tmp_path / "Images"
+    for folder in (ocr, final, images / "20261218_3211SC"):
+        folder.mkdir(parents=True)
+    (ocr / "20261218_3211SC_Phase 1.csv").write_text("x", encoding="utf-8")
+    (ocr / "20261218_3211SC_Phase 3.csv").write_text("x", encoding="utf-8")
+    (ocr / "OCR_Time_Report_20261219_102430.csv").write_text("x", encoding="utf-8")
+    (final / "3211SC.txt").write_text("x", encoding="latin-1")
+    (images / "20261218_3211SC" / "00000001.TIF").write_bytes(b"x")
+    one = ac.available_pairs(ocr, tmp_path / "QC Over", images, final, "Phase 1", local_images=False)
+    assert [e["batch"] for e in one] == ["20261218_3211SC"]
+    assert one[0]["ready_final"] and not one[0]["ready"] and one[0]["images"] == images / "20261218_3211SC"
+    three = ac.available_pairs(ocr, tmp_path / "QC Over", images, final, "Phase 3", local_images=False)
+    assert three[0]["ocr"].name == "20261218_3211SC_Phase 3.csv"
+
+
+def test_day_summary_groups_by_csv_date_and_date_range():
+    from datetime import date
+    ocr1 = [row("B1", "1", Weight="216"), row("B1", "2", Weight="217")]
+    qc1 = [row("B1", "1", Weight="216"), row("B1", "2", Weight="999")]
+    ocr2 = [row("B2", "1", Weight="300")]
+    pairs = ac.compare_batch("B1", ocr1, qc1)["pairs"] + ac.compare_batch("B2", ocr2, ocr2)["pairs"]
+    day_of = {"B1": "2026-12-18", "B2": "2026-12-20"}
+    out = ac.day_summary(pairs, day_of)
+    assert [d["day"] for d in out["days"]] == ["2026-12-18", "2026-12-20"] and [d["images"] for d in out["days"]] == [2, 1]
+    weight = lambda block: next(s for s in block["stats"] if s["field"] == "Weight")["field_accuracy"]
+    assert weight(out["days"][0]) == 50.0 and weight(out["days"][1]) == 100.0 and weight(out["range"]) == 66.67
+    only = ac.day_summary(pairs, day_of, date(2026, 12, 19), date(2026, 12, 31))
+    assert [d["day"] for d in only["days"]] == ["2026-12-20"] and only["range"]["images"] == 1
+    assert ac.day_summary(pairs, day_of, date(2027, 1, 1), None) == {"days": [], "range": None}

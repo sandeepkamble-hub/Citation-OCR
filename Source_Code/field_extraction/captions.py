@@ -21,7 +21,7 @@ CAPTIONS = {
     "Make": ("Vehicle Make", "Veh Make", "Make"),
     "Model": ("Vehicle Model", "Veh Model", "Model"),
     "BodyStyle": ("Body Style", "Body Type", "BodyStyle"),
-    "Color": ("Vehicle Color", "Veh Color", "Color"),
+    "Color": ("Vehicle Color", "Veh Color", "Color", "Cator"),   # "Cator": a misread printed "Color" (Glendale, 2026-12-22)
     "VehicleType": ("Vehicle Type", "Veh Type"),  # the only approved captions for this field
     "Class": ("License Class", "Lic Class", "Class"),
 }
@@ -41,7 +41,7 @@ _FOLD = str.maketrans("ÀÁÂÃÄÅàáâãäåÈÉÊËèéêëÌÍÎÏìíîï�
 def _pattern(variant):
     parts = [r"\s*/\s*".join(re.escape(p) for p in word.split("/")) for word in variant.split()]
     # not inside a longer word; digits may follow directly ("HT511")
-    return re.compile(r"(?<![A-Za-z0-9])" + r"[\s.]*".join(parts) + r"(?![A-Za-z])", re.IGNORECASE)
+    return re.compile(r"(?<![A-Za-z0-9])" + r"[\s.·•]*".join(parts) + r"(?![A-Za-z])", re.IGNORECASE)
 
 
 _ALL = [(key, variant, _pattern(variant)) for key, variants in CAPTIONS.items() for variant in variants]

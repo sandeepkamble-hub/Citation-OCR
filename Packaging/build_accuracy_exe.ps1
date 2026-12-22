@@ -11,7 +11,8 @@ New-Item -ItemType Directory -Force $out, $work | Out-Null
   --distpath $out --workpath "$work\work" --specpath $work `
   --paths "$src\core" --paths "$src\review_application" --paths "$src\accuracy_analysis" `
   --hidden-import app_config --hidden-import qc_core --hidden-import qc_batches --hidden-import qc_app `
-  --hidden-import accuracy_core --hidden-import PIL.ImageTk `
+  --hidden-import accuracy_core --hidden-import speed_core --hidden-import volume_core `
+  --hidden-import xlrd --hidden-import openpyxl --hidden-import PIL.ImageTk `
   --add-data "$src\accuracy_analysis\assets;assets" --add-data "$src\review_application\assets;assets" `
   --exclude-module onnxruntime --exclude-module rapidocr --exclude-module cv2 --exclude-module numpy `
   "$src\accuracy_analysis\accuracy_app.py"

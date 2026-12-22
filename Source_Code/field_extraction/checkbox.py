@@ -129,13 +129,33 @@ def read_ampm(gray, lines):
     return "", detail
 
 
+def _is_commercial(text):
+    """"Commercial", or the word misread by one or two letters ("Comimércial", "Commérclal"; Glendale, 2026-12-22)."""
+    import unicodedata
+    word = "".join(c for c in unicodedata.normalize("NFD", text) if not unicodedata.combining(c)).strip().strip(":").lower()
+    if word == "commercial":
+        return True
+    return bool(re.fullmatch(r"[a-z]{8,12}", word)) and _distance(word, "commercial") <= 2
+
+
+def _distance(a, b):
+    row = list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        new = [i]
+        for j, y in enumerate(b, 1):
+            new.append(min(row[j] + 1, new[j - 1] + 1, row[j - 1] + (x != y)))
+        row = new
+    return row[-1]
+
+
 def _caption_age(lines):
-    """The "Commercial" caption with the "Age" caption beside it (the Montebello-type notice), or None."""
+    """The "Commercial" caption with the "Age" caption beside it (the Montebello-type notice), or the misread
+    "Commercial" with "Insurance" beside it (Glendale form), or None."""
     for line in lines:
-        if line.text.strip().strip(":").lower() != "commercial":
+        if not _is_commercial(line.text):
             continue
         for other in lines:
-            if other is not line and other.text.strip().lower() in ("age", "birth date")                     and abs(other.top - line.top) < line.height and 0 < other.left - line.right < 12 * line.height:
+            if other is not line and other.text.strip().lower() in ("age", "birth date", "insurance")                     and abs(other.top - line.top) < line.height and 0 < other.left - line.right < 12 * line.height:
                 return line
     return None
 

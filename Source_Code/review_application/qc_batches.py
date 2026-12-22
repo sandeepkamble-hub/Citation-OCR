@@ -36,8 +36,17 @@ def find_ocr_csvs(ocr_root, phase=None):
     root = Path(ocr_root)
     try:
         folders = sorted((d for d in root.iterdir() if d.is_dir()), key=lambda d: d.name)   # oldest first
+        loose = [p for p in root.glob("*.csv") if not p.stem.endswith("_QC_Over") and "Time_Report" not in p.stem]
     except OSError:
         return found
+    for csv_path in loose:   # the central folder keeps the CSVs directly in "OCR Output" (no date or phase folder)
+        has_phase = "_phase " in csv_path.stem.lower()
+        if csv_path.stem.lower().endswith(phase.suffix.lower()) or (phase is phases.PHASE1 and not has_phase):
+            try:
+                day = datetime.fromtimestamp(csv_path.stat().st_mtime).strftime("%Y-%m-%d")
+            except OSError:
+                day = ""
+            found[_plain_batch(csv_path.stem, phase.suffix)] = (day, csv_path)
     for folder in folders:
         try:
             # Phase 1 CSVs are in <date>\Phase 1 (owner 2026-12-16); older ones are directly in the date folder

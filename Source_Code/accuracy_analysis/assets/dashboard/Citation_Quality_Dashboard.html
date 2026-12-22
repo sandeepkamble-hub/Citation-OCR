@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Prodocs Citation Quality Dashboard</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  body{margin:0;font-family:"Segoe UI",Arial,sans-serif;background:#e3e8f1;color:#1f2328}
+  #boot{padding:40px;font-size:15px}
+  #boot b{color:#0b2e6f}
+</style>
+</head>
+<body>
+<div id="boot">Loading the Prodocs Citation Quality Dashboard ...</div>
+<script>
+/* This page is only a loader. The page logic (dashboard_app.js) and the figures (dashboard_data.js) are read from the
+   Dashboard folder every time the page is opened and every 30 seconds, so this file never has to be sent again.
+   It looks in the folder this page is in first, then in the central folder. */
+(function () {
+  var BASES = ["./", "file://172.20.1.152/Citation_OCR_Process/Quality%20Check/Dashboard/"];
+  window.CQA_BASES = BASES;
+  function load(index) {
+    if (index >= BASES.length) {
+      document.getElementById("boot").innerHTML = "<b>The dashboard files could not be loaded.</b><br>Open this page from the " +
+        "<i>Dashboard</i> folder of the Quality Check folder. If it is already open from there, ask the IT team to check that the " +
+        "dashboard publisher has run (the files dashboard_app.js and dashboard_data.js must be in the same folder as this page).";
+      return;
+    }
+    var s = document.createElement("script");
+    s.src = BASES[index] + "dashboard_app.js?t=" + Date.now();
+    s.onload = function () { window.CQA_BASE = BASES[index]; window.CQA_START(); };
+    s.onerror = function () { s.remove(); load(index + 1); };
+    document.head.appendChild(s);
+  }
+  load(0);
+})();
+</script>
+</body>
+</html>

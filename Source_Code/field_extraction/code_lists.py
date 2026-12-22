@@ -20,7 +20,7 @@ BUNDLED = (Path(getattr(sys, "_MEIPASS", "")) / "valid_codes.json") if getattr(s
 MASTERS = cfg.DATA_DIR / "Valid Code list" / "Masters.xlsx"
 # printed spelling -> list code, per field. Learned from the real forms and Final output files.
 ALIASES = {
-    "Hair": {"BRN": "BRO", "AUB": "RED", "GRAY": "GRY", "GREY": "GRY", "BLOND": "BLN", "BLONDE": "BLN",
+    "Hair": {"BAL": "BLD", "WHT": "WHI", "BRN": "BRO", "AUB": "RED", "GRAY": "GRY", "GREY": "GRY", "BLOND": "BLN", "BLONDE": "BLN",
              "GRAY OR PARTIALLY GRAY": "GRY", "AUBRN": "RED", "AUBURN": "RED",
              "BLONDE OR STRAWBERRY": "BLN", "BLOND OR STRAWBERRY": "BLN"},   # the printed name on the Montebello notice
     "Eyes": {"BRN": "BRO", "HZL": "HAZ", "GRAY": "GRY"},
@@ -28,7 +28,7 @@ ALIASES = {
     "BodyStyle": {}, "Model": {},
     # full names printed on the Montebello notice (2026-12-14, from the Final output of batch 2506SC)
     "Make": {"CHEVROLET": "CHEVY", "GENERAL MOTORS": "GMC", "GENERAL": "GMC", "MITSUBISHI": "MITSU", "LNDR": "LANDRV", "LAND ROVER": "LANDRV",
-             "FREIGHTLINER": "FREIGHT", "FREIGHTLNR": "FREIGHT", "MERC": "MERCU", "GVC": "GMC"},   # owner 2026-12-18: Freightliner is keyed FREIGHT
+             "FREIGHTLINER": "FREIGHT", "FREIGHTLNR": "FREIGHT", "MERC": "MERCU", "GVC": "GMC", "PTRB": "PETER"},   # owner 2026-12-18: Freightliner is keyed FREIGHT
 }
 DIGIT_AS_LETTER = str.maketrans("80", "BO")   # Hair, Eyes and Color codes are letters only: "8RN" is BRN
 

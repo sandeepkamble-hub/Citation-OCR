@@ -414,7 +414,8 @@ def test_accuracy_window(tmp_path, tk_root, monkeypatch):
     monkeypatch.setattr(cfg, "PRODUCTION_CSV_DIR", ocr)
     monkeypatch.setattr(cfg, "QC_OVER_DIR", qcover)
     root = fresh(tk_root)
-    app = accuracy_app.AccuracyApp(root)
+    app = accuracy_app.AccuracyApp(root, source="local")
+    app.mode_var.set("qc")                                                            # the default is option 1 (Final output)
     app.images_var.set(str(img))
     app.refresh_batches()
     assert list(app.batch_table.get_children()) == ["B1", "B2"]
@@ -468,10 +469,13 @@ def test_accuracy_window_final_output_mode(tmp_path, tk_root, monkeypatch):
     monkeypatch.setattr(cfg, "QC_OVER_DIR", tmp_path / "qc")
     monkeypatch.setattr(cfg, "FINAL_OUTPUT_DIR", final)
     root = fresh(tk_root)
-    app = accuracy_app.AccuracyApp(root)
+    app = accuracy_app.AccuracyApp(root, source="local")
     app.images_var.set(str(img))
-    app.refresh_batches()                                                  # option 2 (QC'd data) is the default
-    assert app.mode_var.get() == "qc" and app.batch_table.set("20261207_9999SC", "state") == "No QC Over file yet"
+    app.refresh_batches()                                                  # option 1 (Final output) is the default (owner 2026-12-22)
+    assert app.mode_var.get() == "final" and app.batch_table.set("20261207_9999SC", "state") == "Ready"
+    app.mode_var.set("qc")
+    app.refresh_batches()
+    assert app.batch_table.set("20261207_9999SC", "state") == "No QC Over file yet"
     app.mode_var.set("final")
     app.refresh_batches()                                                  # option 1: the Final output file is found
     assert app.batch_table.set("20261207_9999SC", "state") == "Ready"
@@ -532,7 +536,7 @@ def test_accuracy_window_tick_boxes_combine_the_ticked_batches(tmp_path, tk_root
     monkeypatch.setattr(cfg, "PRODUCTION_CSV_DIR", ocr)
     monkeypatch.setattr(cfg, "QC_OVER_DIR", tmp_path / "qc")
     monkeypatch.setattr(cfg, "FINAL_OUTPUT_DIR", final)
-    app = accuracy_app.AccuracyApp(fresh(tk_root))
+    app = accuracy_app.AccuracyApp(fresh(tk_root), source="local")
     app.images_var.set(str(img))
     app.mode_var.set("final")
     app.refresh_batches()
@@ -553,13 +557,23 @@ def test_accuracy_window_tick_boxes_combine_the_ticked_batches(tmp_path, tk_root
     app.view_var.set("batchwise")
     app._draw_accuracy_table()
     table = app.accuracy_table
-    assert len(table["columns"]) == 1 + 3 + 1
-    rows = [table.item(r, "values") for r in table.get_children()]
-    assert rows[0][1:] == ("3", "2", "4", "9") or [str(v) for v in rows[0][1:]] == ["3", "2", "4", "9"]
-    assert rows[-1][0] == "AVERAGE" and len(rows) == 1 + len(app.total_stats) + 1
+    assert len(table.columns) == 1 + 1 + 1 + 3                           # Field, ALL TOGETHER, Error %, three batches
+    rows = table.rows
+    assert rows[-1][0] == "Total Images"                                # the images row is the last row
+    assert [str(v) for v in rows[-1][1:]] == ["9", "", "3", "2", "4"]  # Accuracy % (All Batches) comes right after the Field column
+    assert rows[-2][0] == "AVERAGE" and len(rows) == len(app.total_stats) + 2
+    assert not app.chart_box.grid_info()                           # no chart in the batch-wise view
+    # only the single figures below the 90% benchmark are red, never a whole row
+    number = lambda text: float(text.replace(" %", ""))
+    for values, red in zip(rows[:-2], table.red[:-2]):
+        accuracy_cols = {1} | {3, 4, 5}
+        assert {c for c in accuracy_cols if number(values[c]) < 90} == {c for c in red if c in accuracy_cols}
+        assert abs(number(values[1]) + number(values[2]) - 100) < 0.011   # Error % = 100 - accuracy
     app.view_var.set("together")
     app._draw_accuracy_table()
-    assert len(app.accuracy_table["columns"]) == 6
+    app.root.update()
+    assert app.chart_box.grid_info()                               # the chart comes back
+    assert app.accuracy_table.columns == ["field", "compared", "changed", "field_acc", "err", "char_acc"]   # Error % added
 
 
 def test_qc_and_accuracy_windows_choose_the_phase(tmp_path, tk_root, monkeypatch):
@@ -599,7 +613,7 @@ def test_qc_and_accuracy_windows_choose_the_phase(tmp_path, tk_root, monkeypatch
     assert qapp.fields == phases.PHASE3_FIELDS and set(qapp.value_vars) == set(phases.PHASE3_FIELDS)
 
     # --- Accuracy window
-    aapp = accuracy_app.AccuracyApp(fresh(tk_root))
+    aapp = accuracy_app.AccuracyApp(fresh(tk_root), source="local")
     aapp.images_var.set(str(img))
     aapp.refresh_batches()
     assert "B3" not in aapp.entries
@@ -613,3 +627,276 @@ def test_qc_and_accuracy_windows_choose_the_phase(tmp_path, tk_root, monkeypatch
     aapp.analyse()
     assert len(aapp.pairs) == 2 and len(aapp.total_stats) == 20
     assert {s["field"]: s["changed"] for s in aapp.total_stats}["ViolationSt"] == 1
+
+
+def test_accuracy_window_central_source(tmp_path, tk_root, monkeypatch):
+    """The setup page can read the central folder (owner 2026-12-22): OCR CSVs directly in OCR Output, no date folders."""
+    import accuracy_app
+    central = tmp_path / "central"
+    for name in ("OCR Output", "Final Output", "Images"):
+        (central / name).mkdir(parents=True)
+    (central / "OCR Output" / "20261218_3211SC_Phase 1.csv").write_text("x", encoding="utf-8")
+    (central / "Final Output" / "3211SC.txt").write_text("x", encoding="latin-1")
+    monkeypatch.setattr(cfg, "CENTRAL_ROOT", central)
+    monkeypatch.setattr(cfg, "PRODUCTION_CSV_DIR", tmp_path / "local_ocr")
+    monkeypatch.setattr(cfg, "QC_OVER_DIR", tmp_path / "local_qc")
+    monkeypatch.setattr(cfg, "FINAL_OUTPUT_DIR", tmp_path / "local_final")
+    monkeypatch.setattr(cfg, "IMAGES_DIR", tmp_path / "local_images")
+    app = accuracy_app.AccuracyApp(tk_root, source="local")
+    try:
+        assert list(app.batch_table.get_children()) == []          # local source: nothing there
+        app.source_var.set("central")
+        app.mode_var.set("final")
+        app.source_changed()
+        assert list(app.batch_table.get_children()) == ["20261218_3211SC"]
+        assert app.images_var.get() == str(central / "Images")
+        assert app.batch_table.item("20261218_3211SC", "values")[-1].startswith("Ready")
+        app.source_var.set("local")
+        app.source_changed()
+        assert list(app.batch_table.get_children()) == []
+    finally:
+        app.setup_frame.destroy()
+
+
+def test_quality_window_defaults_and_date_filter(tmp_path, tk_root, monkeypatch):
+    """Owner 2026-12-22: central folder and option 1 (Final output) are the defaults; From / To filter the batch list by CSV date."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "Source_Code" / "accuracy_analysis"))
+    import accuracy_app
+    import test_qc_batches as tb
+    central = tmp_path / "central"
+    for name in ("OCR Output", "Final Output", "Images"):
+        (central / name).mkdir(parents=True)
+    monkeypatch.setattr(cfg, "CENTRAL_ROOT", central)
+    app = accuracy_app.AccuracyApp(fresh(tk_root))
+    assert app.source_var.get() == "central" and app.mode_var.get() == "final"
+    assert app.images_var.get() == str(central / "Images")
+    assert "not be reachable" in app.setup_message.cget("text")           # nothing there yet
+    # local source with three batches whose CSVs are in three date folders
+    ocr = tmp_path / "ocr"
+    for day, name in (("2026-12-18", "B1"), ("2026-12-20", "B2"), ("2026-12-22", "B3")):
+        tb.make_csv(ocr / day / f"{name}.csv", name, count=2)
+    monkeypatch.setattr(cfg, "PRODUCTION_CSV_DIR", ocr)
+    monkeypatch.setattr(cfg, "QC_OVER_DIR", tmp_path / "qc")
+    monkeypatch.setattr(cfg, "FINAL_OUTPUT_DIR", tmp_path / "final")
+    monkeypatch.setattr(cfg, "IMAGES_DIR", tmp_path / "img")
+    app.source_var.set("local")
+    app.source_changed()
+    assert list(app.batch_table.get_children()) == ["B1", "B2", "B3"]
+    assert app.setup_tiles[0][0].cget("text") == "3"
+    app.from_var.set("19-12-2026")
+    app.to_var.set("21-12-2026")
+    app.render_batches()
+    assert list(app.batch_table.get_children()) == ["B2"] and app.setup_tiles[0][0].cget("text") == "1"
+    app.from_var.set("21-12-2026")
+    app.to_var.set("19-12-2026")                                           # From is later than To: a clear message, no filtering
+    app.render_batches()
+    assert "later than" in app.setup_message.cget("text") and len(app.batch_table.get_children()) == 3
+    app.from_var.set("23-12-2026")
+    app.to_var.set("")
+    app.render_batches()
+    assert not app.batch_table.get_children() and "date range" in app.setup_message.cget("text")
+    app.from_var.set("")
+    app.render_batches()
+    assert len(app.batch_table.get_children()) == 3
+
+
+def test_quality_window_speed_and_volume_sections(tmp_path, tk_root, monkeypatch):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "Source_Code" / "accuracy_analysis"))
+    import accuracy_app
+    import test_speed_volume_core as tsv
+    central = tmp_path / "central"
+    (central / "OCR Output").mkdir(parents=True)
+    (central / "Volume").mkdir()
+    (central / "OCR Output" / "OCR_Time_Report_1.csv").write_text(tsv.REPORT, encoding="utf-8")
+    tsv._xlsx(central / "Volume" / "Citatons Status.xlsx", [
+        ["Sr No", "Date", "Total Record", "Handwritten Record", "Printed Record", "OCR Record count", "% OCR Record "],
+        [1, "18-12-2026", 100, 40, 60, 30, 50.0], [2, "19-12-2026", 200, 100, 100, 50, 50.0]])
+    monkeypatch.setattr(cfg, "CENTRAL_ROOT", central)
+    app = accuracy_app.AccuracyApp(fresh(tk_root))
+    assert app.section == "quality"
+    app.show_section("speed")
+    assert app.section == "speed" and app.speed_frame is not None
+    names = [app.speed_table.set(r, "batch") for r in app.speed_table.get_children()]
+    assert sorted(names[:2]) == ["B1", "B2"] and names[2:] == ["TOTAL", "AVERAGE / batch"]      # the two batches, TOTAL and AVERAGE
+    average = app.speed_table.item(app.speed_table.get_children()[-1], "values")
+    assert str(average[3]) == "7.5" and str(average[4]) == "6.0"                                 # average minutes per batch, sec / image
+    assert len(app.speed_day_table.get_children()) == 2                                          # one day and the AVERAGE line
+    assert "6.0 seconds" in app.speed_insights.cget("text") and "5,000 images" in app.speed_insights.cget("text")
+    assert app.speed_tiles[1][0].cget("text") == "150" and app.speed_tiles[3][0].cget("text") == "6.0 s"
+    app.speed_from.set("20-12-2026")
+    app.show_speed()
+    assert not app.speed_table.get_children() and "No batch" in app.speed_insights.cget("text")   # nothing started on or after 20 December
+    app.speed_from.set("")
+    app.speed_view.set("day")
+    app.show_speed()
+    assert len(app.speed_table.get_children()) == 3 and app.speed_table.set(app.speed_table.get_children()[0], "images") == "150"   # one day, TOTAL, AVERAGE
+    app.sort_plain(app.speed_table, "images")                              # sorting does not fail
+    app.show_section("volume")
+    assert app.volume_tiles[0][0].cget("text") == "300" and app.volume_tiles[4][0].cget("text") == "50.0%"
+    assert "Within 2 days, 300 records" in app.volume_avg_text.cget("text")
+    avg_rows = {app.volume_avg_table.set(r, "measure"): (app.volume_avg_table.set(r, "sum"), app.volume_avg_table.set(r, "avg"))
+                for r in app.volume_avg_table.get_children()}
+    assert avg_rows["No. of days"] == ("2", "") and avg_rows["Total records"] == ("300", "150") and avg_rows["OCR records"] == ("80", "40")
+    kids = app.volume_table.get_children()
+    assert len(kids) == 3 and app.volume_table.set(kids[-1], "day") == "TOTAL"     # two days and the TOTAL line
+    app.volume_to.set("18-12-2026")
+    app.show_volume()
+    assert app.volume_tiles[0][0].cget("text") == "100"
+    app.volume_to.set("")
+    app.volume_view.set("month")
+    app.show_volume()
+    assert app.volume_table.set(app.volume_table.get_children()[0], "day") == "12-2026"
+    app.sort_plain(app.volume_table, "total")
+    app.show_section("quality")
+    assert app.section == "quality"
+    # a missing folder gives a message, not a crash
+    monkeypatch.setattr(cfg, "CENTRAL_ROOT", tmp_path / "gone")
+    app.source_changed()
+    app.show_section("speed")
+    assert "OCR_Time_Report" in app.speed_message.cget("text")
+    app.show_section("volume")
+    assert "No .xls" in app.volume_message.cget("text")
+    assert not app.volume_avg_table.get_children()
+
+
+def test_quality_window_side_menu_hidden_on_discrepancy_tab_and_calendar(tmp_path, tk_root, monkeypatch):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "Source_Code" / "accuracy_analysis"))
+    import accuracy_app
+    import test_accuracy_core as tac
+    import test_qc_batches as tb
+    ocr, final, img = tmp_path / "ocr", tmp_path / "final", tmp_path / "img"
+    final.mkdir()
+    tb.make_csv(ocr / "2026-12-09" / "20261207_9001SC.csv", "20261207_9001SC", count=2)
+    tb.make_images(img / "20261207_9001SC", 2)
+    lines = ["00000000.TIF".ljust(283)] + [tac.final_line(f"S_{n}.TIF", Sex="M", Weight="216") for n in (1, 2)]
+    (final / "9001SC.txt").write_bytes("\r\n".join(lines).encode("latin-1"))
+    monkeypatch.setattr(cfg, "PRODUCTION_CSV_DIR", ocr)
+    monkeypatch.setattr(cfg, "QC_OVER_DIR", tmp_path / "qc")
+    monkeypatch.setattr(cfg, "FINAL_OUTPUT_DIR", final)
+    app = accuracy_app.AccuracyApp(fresh(tk_root), source="local")
+    app.root.deiconify()
+    app.images_var.set(str(img))
+    app.refresh_batches()
+    # the calendar opens inside the window, fills the box with the clicked day and closes
+    app.from_var.set("19-12-2026")
+    app.pick_date(app.from_var, app.setup_tiles[0][0], app.render_batches)
+    app.root.update()
+    pop = app.calendar_popup
+    assert pop.winfo_exists() and pop.winfo_ismapped()
+    day = next(b for b in pop.winfo_children()[0].winfo_children()[1].winfo_children() if b.cget("text") == "22")
+    day.invoke()
+    assert app.from_var.get() == "22-12-2026" and not pop.winfo_exists()
+    app.from_var.set("")
+    app.render_batches()
+    app.select_all()
+    app.analyse()
+    app.root.update()
+    assert app.side.winfo_ismapped()                                   # Quality Measure tab: side menu shown
+    app.notebook.select(1)
+    app.root.update()
+    assert app.side.winfo_ismapped()                                   # Summary tab: side menu shown
+    app.notebook.select(2)
+    app.root.update()
+    assert not app.side.winfo_ismapped()                               # Discrepancy Details tab: only the details and the picture
+    app.notebook.select(0)
+    app.root.update()
+    assert app.side.winfo_ismapped()
+    app.notebook.select(2)
+    app.root.update()
+    app.details_back.invoke()                                          # Back on the Discrepancy Details page: Summary and side menu
+    app.root.update()
+    assert app.notebook.index(app.notebook.select()) == 0 and app.side.winfo_ismapped()
+    app.notebook.select(2)
+    app.root.update()
+    app.back_to_main()
+    app.root.update()
+    assert app.side.winfo_ismapped()
+    app.root.withdraw()
+
+
+def test_quality_summary_tab_gives_day_wise_accuracy(tmp_path, tk_root, monkeypatch):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "Source_Code" / "accuracy_analysis"))
+    import accuracy_app
+    import test_accuracy_core as tac
+    import test_qc_batches as tb
+    ocr, final, img = tmp_path / "ocr", tmp_path / "final", tmp_path / "img"
+    final.mkdir()
+    for day, name, short, weight in (("2026-12-18", "20261207_9001SC", "9001SC", "216"), ("2026-12-20", "20261207_9002SC", "9002SC", "218")):
+        tb.make_csv(ocr / day / f"{name}.csv", name, count=2)            # Weight 216 in the OCR file
+        tb.make_images(img / name, 2)
+        lines = ["00000000.TIF".ljust(283)] + [tac.final_line(f"S_{n}.TIF", Sex="M", Weight=weight) for n in (1, 2)]
+        (final / f"{short}.txt").write_bytes("\r\n".join(lines).encode("latin-1"))
+    monkeypatch.setattr(cfg, "PRODUCTION_CSV_DIR", ocr)
+    monkeypatch.setattr(cfg, "QC_OVER_DIR", tmp_path / "qc")
+    monkeypatch.setattr(cfg, "FINAL_OUTPUT_DIR", final)
+    app = accuracy_app.AccuracyApp(fresh(tk_root), source="local")
+    app.images_var.set(str(img))
+    app.refresh_batches()
+    app.select_all()
+    app.analyse()
+    table = app.summary_table
+    rows = [[table.set(r, c) for c in ("day", "batches", "images", "avg", "below")] for r in table.get_children()]
+    assert len(rows) == 3                                                   # two days and the DATE RANGE line, no field-wise rows
+    assert rows[0][:3] == ["18-12-2026", "1", "2"] and rows[1][:3] == ["20-12-2026", "1", "2"]
+    assert rows[2][0].startswith("DATE RANGE") and rows[2][1:3] == ["2", "4"]
+    day1, day2, whole = (float(r[3].replace(" %", "")) for r in rows)
+    assert day1 > day2 and min(day1, day2) <= whole <= max(day1, day2)     # the range is between its days
+    assert app.summary_tiles[0][0].cget("text") == "2" and app.summary_tiles[3][1].cget("text") == "Best day: 18-12-2026"
+    app.sum_from.set("19-12-2026")                                         # a date range: only the second day
+    app.draw_summary()
+    assert len(app.summary_table.get_children()) == 2 and app.summary_tiles[0][0].cget("text") == "1"
+    assert "19-12-2026" in app.summary_table.set(app.summary_table.get_children()[-1], "day")
+    app.sum_from.set("01-01-2027")
+    app.draw_summary()
+    assert app.summary_table is None and "inside the chosen range" in app.summary_message.cget("text")
+    app.back_to_main()
+
+
+def test_cell_table_colours_only_the_single_cells(tk_root):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "Source_Code" / "accuracy_analysis"))
+    import accuracy_app
+    import tkinter as tk
+    from tkinter import ttk
+    root = fresh(tk_root)
+    table = accuracy_app.CellTable(tk, ttk, root, [("f", "Field", 100, "w"), ("a", "A", 80, "e"), ("b", "B", 80, "e")])
+    table.add(("Class", "85.00 %", "97.00 %"), red={1})
+    table.add(("AVERAGE", "91.00 %", "92.00 %"), tag="average")
+    table.render()
+    table.frame.pack(fill="both", expand=True)
+    root.update()
+    cells = {(int(l.grid_info()["row"]), int(l.grid_info()["column"])): l for l in table.inner.winfo_children()}
+    assert cells[(1, 1)].cget("fg") == accuracy_app.RED                        # the figure below the benchmark is red
+    assert cells[(1, 0)].cget("fg") != accuracy_app.RED and cells[(1, 2)].cget("fg") != accuracy_app.RED   # the rest of the row is not
+    assert cells[(2, 1)].cget("bg") != "#ffffff"                                # the AVERAGE line is highlighted
+
+
+def test_quality_window_opens_straight_on_the_summary_of_this_month(tmp_path, tk_root, monkeypatch):
+    from datetime import date
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "Source_Code" / "accuracy_analysis"))
+    import accuracy_app
+    import test_accuracy_core as tac
+    import test_qc_batches as tb
+    ocr, final, img = tmp_path / "ocr", tmp_path / "final", tmp_path / "img"
+    final.mkdir()
+    today = date.today()
+    for name, short, count, folder in (("20261207_9001SC", "9001SC", 3, today.isoformat()),
+                                       ("20261207_9002SC", "9002SC", 2, today.replace(day=1).isoformat()),
+                                       ("20260101_9003SC", "9003SC", 4, "2020-01-01")):        # an old batch: left out
+        tb.make_csv(ocr / folder / f"{name}.csv", name, count=count)
+        lines = ["00000000.TIF".ljust(283)] + [tac.final_line(f"S_{n}.TIF", Sex="M", Weight="216") for n in range(1, count + 1)]
+        (final / f"{short}.txt").write_bytes("\r\n".join(lines).encode("latin-1"))
+    monkeypatch.setattr(cfg, "PRODUCTION_CSV_DIR", ocr)
+    monkeypatch.setattr(cfg, "QC_OVER_DIR", tmp_path / "qc")
+    monkeypatch.setattr(cfg, "FINAL_OUTPUT_DIR", final)
+    app = accuracy_app.AccuracyApp(fresh(tk_root), source="local")
+    app.images_var.set(str(img))
+    app.auto_analyse("local")
+    assert app.review_frame is not None and len(app.pairs) == 5                  # this month's two batches, no click needed
+    assert app.sum_from.get() == today.replace(day=1).strftime("%d-%m-%Y") and app.sum_to.get() == today.strftime("%d-%m-%Y")
+    assert app.notebook.index(app.notebook.select()) == 0                        # the Summary tab is the one shown
+    assert "char" not in app.summary_table["columns"]                            # no overall character accuracy column
+    app.back_to_main()                                                           # the button beside the download: setup page again
+    assert app.review_frame is None
+    app.select_all()
+    app.analyse()                                                                # a manual analysis starts with an empty date range
+    assert app.review_frame is not None and app.sum_from.get() == "" and app.sum_to.get() == ""

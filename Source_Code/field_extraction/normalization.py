@@ -37,8 +37,9 @@ def split_time(text):
     if not found or not re.fullmatch(rf"(?:\s*/?\s*{AMPM_LIKE})*", found[2]):
         return "", "", UNSUPPORTED, ""
     value = rules.normalize("Time", re.sub(r"\s", "", found[1]).replace(".", ":"))
-    if value == rules.NOT_COVERED:
-        return "", "", NOT_COVERED, ""
+    if value == rules.NOT_COVERED:   # owner 2026-12-22: a 24-hour time is kept as printed (15:17 -> 1517), AMPM blank
+        digits = re.sub(r"\D", "", found[1])
+        return digits.zfill(4), "", "", ""
     if not value:
         return "", "", UNSUPPORTED, ""
     marks = re.findall(AMPM_LIKE, found[2])
@@ -87,6 +88,12 @@ def parse(field, text):
         return "", CLASS_NON_COMMERCIAL   # owner 2026-12-18: "C NON COM" / "C NON-COMMERCIAL" printed -> Class stays blank
     if field == "Height":   # "5.08" for 5-08
         text = re.sub(r"^([3-8])\s*\.\s*(\d{1,2})$", r"\1-\2", text)
+    if field == "Class":   # owner 2026-12-22: two characters are kept ("ID", "M1"); "CM1" is M1
+        short = re.sub(r"[^A-Za-z0-9]", "", text).upper()
+        if re.fullmatch(r"C?M[12]", short):
+            return short[-2:], ""
+        if re.fullmatch(r"[A-Z][A-Z0-9]", short) and short != "CA":
+            return short, ""
     value = rules.normalize(field, text)  # Class: first alphabetic character, as approved
     if field == "DateOfViolation" and (not value or value == rules.NO_DATE) and re.search(r"\d\.\d", text):
         value = rules.normalize(field, re.sub(r"(?<=\d)\.(?=\d)", "", text))   # "1.1/18/26": a speck inside a digit pair
@@ -108,8 +115,25 @@ def not_future_year(value, today=None):
     return value[:4] + f"{year % 100:02d}"
 
 
+RACE_WORDS = {"WHITE": "W", "HISPANIC": "S", "ASIAN": "A", "OTHER": "O", "BLACK": "B"}   # owner 2026-12-22 (Glendale prints the word)
+
+
+def race_word(text):
+    """The race letter for a printed word ("White" -> W), allowing one or two misread letters; '' when it is not such a word."""
+    word = re.sub(r"[^A-Za-z]", "", text).upper()
+    if len(word) < 5:
+        return ""
+    for name, letter in RACE_WORDS.items():
+        if rules.edit_distance(word, name) <= (2 if len(name) >= 7 else 1):
+            return letter
+    return ""
+
+
 def race_ethnicity(variant, text):
     """((race, ethnicity), reason). variant is the caption as listed in captions.py."""
+    letter = race_word(text)
+    if letter:
+        return (letter, ""), ""
     race, ethnicity = rules.split_race_ethnicity(variant, text)
     if race == rules.NOT_COVERED:
         return ("", ""), NOT_COVERED

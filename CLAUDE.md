@@ -63,7 +63,8 @@ include human review. A separate QC application may be developed later.
 -   Do not use paid cloud OCR APIs.
 -   Internet may be used to download approved software/model files, but
     actual images and extracted data remain local.
--   Do not use central server `\\172.20.1.152` for this project.
+-   Do not use central server `\\172.20.1.152` for this project. (Changed 2026-12-22: the owner moved the central Quality Check
+    folder to `\\172.20.1.152\Citation_OCR_Process\Quality Check`; this folder is the only use allowed, and only by the Accuracy exe.)
 -   Develop and benchmark on the current PC first. Do not recommend
     hardware purchases before performance testing.
 -   FTP/SFTP batch receiving is outside the initial scope.
@@ -464,3 +465,38 @@ OCR pipeline, or begin large-scale coding until the owner approves.
     Model, Body Style, in either direction), e.g. `RAM` in the Make box -> Model `RAM`. Only blank fields are filled.
 -   Date of Violation (Phase 1): the year is never in the future; a later year (e.g. 2028) is written as the current year.
     Only this date is changed.
+
+## Owner decisions added 2026-12-22 (Accuracy Analysis: central source)
+-   The Accuracy Analysis exe has a "Where are the files" choice: Local PC (`C:\Citations_new`) or the central folder
+    `\\172.20.1.152\Citation_OCR_Process\Quality Check` (`Final Output`, `Images`, `OCR Output`; `cfg.CENTRAL_ROOT`).
+    Everything else in the analysis is unchanged. In the central folder the OCR CSVs sit directly in `OCR Output`
+    (`<Batch>_Phase 1.csv`, no date or phase sub-folders). Changed 2026-12-22 (owner): the path was `\\172.20.5.10\indexing\...` before; only the path changed, the sub-folders are the same.
+    Only the Accuracy exe reads from it; the OCR and QC exes stay local.
+
+## Owner decisions added 2026-12-22 (Quality Analysis exe: three sections)
+-   The Accuracy exe is now "Prodocs Citation Quality Analysis" (exe folder still `Citation_Accuracy`): a left side menu with the Prodocs
+    logo and three sections: Quality Analysis, Speed Analysis, Volume Analysis. Layouts approved in
+    `Documentation\UI_Design_Options\Quality_Analysis_Chosen_Layouts.html`.
+-   Quality Analysis: "Central folder" is the first choice and the default (the Images folder defaults to its `Images` folder); option 1
+    (compare with the Final output) is the default; From / To boxes (dd-mm-yyyy) filter the batch list by the date of the OCR CSV.
+    Inner tabs "Quality Measure" (table left, accuracy chart right; in the batch-wise table ALL TOGETHER is the first column after
+    Field) and "Discrepancy Details" (image list above, differing fields below, large page picture on the right).
+-   Speed Analysis reads every `OCR_Time_Report*.csv` in the OCR Output folder (central or local); Volume Analysis reads the Excel file in
+    `...\Quality Check\Volume` (`Citatons Status.xls`; .xls via `xlrd`, .xlsx via `openpyxl`). Both have From / To dates and CSV download.
+    `xlrd` was installed in the development `.venv` (owner approved) and is packed inside the exe: other PCs need nothing installed.
+-   Added 2026-12-22 (owner): Speed Analysis shows TOTAL and AVERAGE rows (average minutes and sec/image), a Day-wise summary and an
+    Insights box (sentences worked out from the time reports); Volume Analysis has an "Average analysis" box (total received in N days and
+    the average per day/month for printed, handwritten, OCR); Quality Analysis has a "Summary" tab (after Quality Measure) with the
+    accuracy of every field for each day (date of the OCR CSV) and for the chosen date range. The Discrepancy Details tab hides the side menu.
+
+## Owner decisions added 2026-12-22 (Glendale / discrepancy review of 2720SC, 2721SC, E901SC)
+-   Citation number: the driver's licence number and the officer Serial No. / I.D. No. are never the citation number; a CHP number
+    with only two digits (e.g. `7ABC0DEF`) is accepted.
+-   Time: a 24-hour time is kept as printed in four digits (15:17 -> `1517`), AMPM blank (supersedes "24-hour not covered").
+-   Race words map to letters: White W, Hispanic S, Asian A, Other O, Black B (Ethnicity blank).
+-   Class: two characters are kept (`ID`, `M1`; `CM1` -> `M1`).
+-   Also fixed: stray mark after the Date of Violation caption, Glendale Commercial caption misread, captions "Cator" / "Body·Style",
+    Hair BAL -> BLD and WHT -> WHI, Make PTRB -> PETER. OCR exe rebuilt 2026-12-22 19:54.
+-   Still open: Model keying rules (number models, name-to-code), Color/BodyStyle/Class caption misreads on Glendale, speck cases in Race.
+-   Learning Application wiring into the OCR: owner said "not at the moment" (2026-12-22).
+-   Management receives the Quality Analysis exe (folder `C:\Citations_new\EXE\Citation_Accuracy`); the dashboard publisher is unused.
