@@ -28,7 +28,8 @@ MAX_BELOW_GAP = 1.5      # in caption line heights
 # The barcode itself is not detected; these areas stand in for it. "right" starts at 0.35 to include top centre.
 TOP_REGION, BOTTOM_REGION, RIGHT_REGION = 0.20, 0.60, 0.35
 NON_COMMERCIAL = re.compile(r"(?<![A-HJ-Za-z])[Il|]?C\s*NON(?![A-Za-z])", re.I)   # "C NON-COMMERCIAL", "C NON COM"
-CLASS_M1 = re.compile(r"(?:&|&AMP;)\s*M1\b|\bM1\s+MOTORCYCLE", re.I)   # motorcycle notice: "& M1 MOTORCYCLE"
+CLASS_M1 = re.compile(r"&(?:\s*AMP\s*;)?\s*(M1)\b|\b(M1)\s+MOTORCYCLE", re.I)   # motorcycle notice: "& M1 MOTORCYCLE", "&AMP ; M1"
+CLASS_OTHER_CODE = re.compile(r"&(?:\s*AMP\s*;)?\s*([A-Z]\d)\b", re.I)   # any other code printed after the "&": kept (owner 2026-12-23)
 # text burnt into the camera picture of a double-side page; its time stamp is not the time of violation
 CAMERA_OVERLAY = re.compile(r"Elapsed\s*Time|Time\s*into\s*phase|Vehic\w+\s*Speed|Time:\s*\d{1,2}:\d\d:\d\d", re.I)
 FORMAT_HINT = r"\((?:[A-Za-z]{1,2}[/\-]){2}[A-Za-z]{2,4}\)?"   # a printed "(MM/DD/YY)" is not a value
@@ -465,12 +466,14 @@ def extract(lines, page_size, min_score=MIN_SCORE):
         results[name] = _decide(values, reasons, found, candidates)
     # owner 2026-12-21: where "C NON-COMMERCIAL" is printed, Class stays blank, whatever else was read near the caption
     printed = next((o for o in lines if NON_COMMERCIAL.search(o.text)), None)
-    if printed is not None and results["Class"].caption_found and results["Class"].value in ("", "C"):
+    if printed is not None and results["Class"].caption_found and not re.fullmatch(r"[A-Z]\d", results["Class"].value):
         results["Class"] = Result("", norm.CLASS_NON_COMMERCIAL, [printed.text], True, results["Class"].candidates)
     # owner 2026-12-21: where "& M1 MOTORCYCLE" is printed, Class is M1 (also beside "C NON-COMMERCIAL")
-    motor = next((o for o in lines if CLASS_M1.search(o.text) and o.score >= min_score), None)
+    motor = next((o for o in lines if (CLASS_M1.search(o.text) or CLASS_OTHER_CODE.search(o.text)) and o.score >= min_score), None)
     if motor is not None and results["Class"].caption_found:
-        results["Class"] = Result("M1", "", [motor.text], True, results["Class"].candidates)
+        found = CLASS_M1.search(motor.text) or CLASS_OTHER_CODE.search(motor.text)
+        code = next(g for g in found.groups() if g).upper()
+        results["Class"] = Result(code, "", [motor.text], True, results["Class"].candidates)
     _date_without_caption(results["DateOfViolation"], lines, page_size, min_score)
     results["Time"], results["AMPM"] = _time_and_ampm(lines, min_score)
     results["Race"], results["Ethnicity"] = _race_and_ethnicity(lines, min_score)

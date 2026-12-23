@@ -88,12 +88,16 @@ def parse(field, text):
         return "", CLASS_NON_COMMERCIAL   # owner 2026-12-18: "C NON COM" / "C NON-COMMERCIAL" printed -> Class stays blank
     if field == "Height":   # "5.08" for 5-08
         text = re.sub(r"^([3-8])\s*\.\s*(\d{1,2})$", r"\1-\2", text)
-    if field == "Class":   # owner 2026-12-22: two characters are kept ("ID", "M1"); "CM1" is M1
+    if field == "Class":   # owner 2026-12-22: two characters are kept ("M1", "ID"); "CM1" is M1
         short = re.sub(r"[^A-Za-z0-9]", "", text).upper()
         if re.fullmatch(r"C?M[12]", short):
             return short[-2:], ""
-        if re.fullmatch(r"[A-Z][A-Z0-9]", short) and short != "CA":
+        if re.fullmatch(r"[A-Z]\d", short) or short == "ID":
             return short, ""
+        # owner 2026-12-23: a class letter is only a letter that is written on its own ("C", "D Commercial"); the first letter of a
+        # word ("Age", "State", "CA", a name) is never a class
+        if not re.match(r"\W*[A-Za-z](?![A-Za-z0-9])", text):
+            return "", UNSUPPORTED
     value = rules.normalize(field, text)  # Class: first alphabetic character, as approved
     if field == "DateOfViolation" and (not value or value == rules.NO_DATE) and re.search(r"\d\.\d", text):
         value = rules.normalize(field, re.sub(r"(?<=\d)\.(?=\d)", "", text))   # "1.1/18/26": a speck inside a digit pair

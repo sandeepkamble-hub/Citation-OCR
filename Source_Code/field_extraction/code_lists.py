@@ -25,7 +25,8 @@ ALIASES = {
              "BLONDE OR STRAWBERRY": "BLN", "BLOND OR STRAWBERRY": "BLN"},   # the printed name on the Montebello notice
     "Eyes": {"BRN": "BRO", "HZL": "HAZ", "GRAY": "GRY"},
     "Color": {"WHI": "WHT", "GREY": "GRY", "GRAY": "GRY", "SILVER": "SIL"},
-    "BodyStyle": {}, "Model": {},
+    "BodyStyle": {}, "Model": {"TUSCON": "TUS", "TUCSON": "TUS", "TUSCAN": "TUS", "COROLLA": "COA", "CAROLLA": "COA",   # owner 2026-12-23: the master
+              "WRANGLE": "WRG", "TACOMA": "TAC", "TACOIMA": "TAC"},                                       # spells them CAROLLA, TUSCAN, TACOIMA
     # full names printed on the Montebello notice (2026-12-14, from the Final output of batch 2506SC)
     "Make": {"CHEVROLET": "CHEVY", "GENERAL MOTORS": "GMC", "GENERAL": "GMC", "MITSUBISHI": "MITSU", "LNDR": "LANDRV", "LAND ROVER": "LANDRV",
              "FREIGHTLINER": "FREIGHT", "FREIGHTLNR": "FREIGHT", "MERC": "MERCU", "GVC": "GMC", "PTRB": "PETER"},   # owner 2026-12-18: Freightliner is keyed FREIGHT
@@ -137,6 +138,15 @@ def to_code(field, text, valid=None):
                 and (key.startswith(short) or short.startswith(key) or (len(short) >= 4 and _is_subsequence(short, key)))}
         return hits.pop() if len(hits) == 1 else ""
     if field == "Model":
+        # owner 2026-12-23: a model that is not in the master and has letters on one side of a number ("S450", "330CI", "GX550",
+        # "RAM 250"): without the letters, the number is the model when the master has it as a code
+        number = re.fullmatch(r"[A-Z][A-Z ]*(\d+)|(\d+)[A-Z][A-Z ]*", value)
+        digits = (number[1] or number[2]) if number else ""
+        if digits and digits in codes:
+            return digits
+        trailing = re.fullmatch(r"(\d{3})1", value.replace(" ", ""))   # "3201": the letter i of "320i" read as 1 (owner 2026-12-23)
+        if trailing and trailing[1] in codes:
+            return trailing[1]
         hits = {c for n, c in names.items() if len(short) >= 3 and _key(n).startswith(short)}
         return hits.pop() if len(hits) == 1 else ""
     return ""
@@ -181,6 +191,7 @@ def model_from_body_style(text, valid=None):
 def apply(results):
     """Replace the written value of each coded field by its code, in place. Returns {field: [written, code]}."""
     changes = {}
+    model_box_has_text = results.get("Model") is not None and bool(results["Model"].value)
     for field in FIELDS:
         result = results.get(field)
         if result is None or not result.value:
@@ -192,7 +203,9 @@ def apply(results):
             if not code:
                 result.reason = "not_in_valid_code_list"
     model, body = results.get("Model"), changes.get("BodyStyle")
-    if model is not None and not model.value and body is not None:   # the Body Style box holds the model name
+    # owner 2026-12-22: the Body Style box is read as the Model only when the Model box is empty. A Model box that holds text
+    # which is not in the list stays blank (it must not be replaced by the Body Style word).
+    if model is not None and not model.value and not model_box_has_text and body is not None:   # the Body Style box holds the model name
         code = model_from_body_style(body[0])
         if code:
             model.value, model.reason = code, ""
@@ -225,6 +238,8 @@ def cross_fill(results, valid=None):
         result = results.get(target)
         if result is None or result.value:
             continue
+        if target == "Model" and result.reason == "not_in_valid_code_list":
+            continue   # the Model box holds text that is not in the list: it is never replaced from another box (owner 2026-12-22)
         for source in sources:
             box = results.get(source)
             for text in (box.raw if box is not None else []):

@@ -503,6 +503,7 @@ def test_gui_refresh_clears_the_previous_work(tmp_path, tk_root):
     batch = make_batch(tmp_path, ["A_1.TIF", "A_2.TIF"])
     root = fresh(tk_root)
     app = gui.App(root, str(batch))
+    app.select_all_batches()                                              # nothing is ticked until the user ticks
     app.table.insert("", "end", values=("A_1.TIF", "ok", ""))
     app.tile["done"].configure(text="2")
     app.tile["warn"].configure(text="1")

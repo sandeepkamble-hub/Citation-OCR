@@ -55,6 +55,19 @@ def find_batches(root):
     return batches + [p for p in subfolders if list_tiffs(p)]
 
 
+def find_batches_deep(root, depth=3):
+    """Like find_batches, but also looks inside sub-folders of sub-folders (up to `depth` levels), for a folder such as
+    Images\\test_Phase 3\\20261221_2720SC. A folder that holds TIFFs is a batch and is not searched further."""
+    root = Path(root)
+    if list_tiffs(root):
+        return [root]
+    found = []
+    if depth > 0:
+        for sub in sorted((p for p in root.iterdir() if p.is_dir()), key=lambda p: natural_key(p.name)):
+            found += find_batches_deep(sub, depth - 1)
+    return found
+
+
 def blank_row(batch, image, phase="Phase 1"):
     ph = phases.get(phase)
     row = {name: "" for name in ph.columns}

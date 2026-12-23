@@ -182,7 +182,7 @@ def test_phase3_final_output_uses_the_phase3_positions(tmp_path):
     line = list(" " * ac.FINAL_RECORD_LENGTH)
     line[:12] = list("00000001.TIF")
     for name, value in dict(ViolationCity="LA", AppearDate="022227", OfficerLastName="TESTOZA", OfficerBadge="000123",
-                            Area="99", ViolationSt="WEST I 10 SA", AppearInCourtAt="0830", NightCourt="N").items():
+                            Area="99", ViolationSt="WEST I 10 SA", AppearInCourtAt="0830", NightCourt="N", Signature="Y").items():
         start, end = ac.FINAL_LAYOUT_PHASE3[name]
         line[start - 1:end] = list(value.ljust(end - start + 1))
     path = tmp_path / "2516SC.txt"
@@ -194,8 +194,8 @@ def test_phase3_final_output_uses_the_phase3_positions(tmp_path):
            "ViolationCity": "LA", "AppearDate": "022227", "OfficerLastName": "TESTOSA", "Area": "", "ViolationSt": "WEST I 10 SA"}]
     fields = ac.final_fields("Phase 3")
     result = ac.compare_batch("2516SC", ocr, rows, fields=fields, normalizer=lambda f, v: ac.final_compare_value(f, v, "Phase 3"))
-    assert result["pairs"][0]["changed"] == ["AppearInCourtAt", "OfficerBadge", "OfficerLastName", "NightCourt"]   # Area 99 = blank; city, date, street match
-    assert ac.not_in_final("Phase 3") == ("CourtLocation", "Signature", "AppearInCourt", "RespondToCitationBefore",
+    assert result["pairs"][0]["changed"] == ["AppearInCourtAt", "OfficerBadge", "OfficerLastName", "Signature", "NightCourt"]   # Area 99 = blank; city, date, street match
+    assert ac.not_in_final("Phase 3") == ("CourtLocation", "AppearInCourt", "RespondToCitationBefore",
                                           "NameOfTheCourt", "AddressOfTheCourt")
     assert ac.final_compare_value("AppearDate", "999999", "Phase 3") == ""
 

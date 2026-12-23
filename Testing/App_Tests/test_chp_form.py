@@ -91,7 +91,7 @@ def test_full_names_become_codes_and_unknown_values_are_blank():
     assert to("Hair", "WHI") == "WHI"                          # white hair is WHI in the Hair list
     assert to("Make", "TOYT") == "TOYOTA" and to("Make", "TOYOTA") == "TOYOTA"
     assert to("Model", "CAMRY") == "CAM"
-    assert to("BodyStyle", "4T") == "" and to("Hair", "XYZ") == "" and to("Model", "TACOMA") == ""
+    assert to("BodyStyle", "4T") == "" and to("Hair", "XYZ") == "" and to("Model", "ZZQQ") == "" and to("Model", "TACOMA") == "TAC"
 
 
 def test_apply_changes_results_in_place():

@@ -2,7 +2,7 @@
 
 Phase 3 fields are the court / location / officer part of the citation. Every field is found from a printed caption (the
 same idea as Phase 1) and, for check boxes and the signature, from the image itself. Fields the owner's sheet marks as
-"No" in all samples (Area, Division, Details) and fields that need a master list that is not available yet (Violation City
+"No" in all samples (Area, Division) and fields that need a master list that is not available yet (Violation City
 code, Area) are left as described in the sheet:
 
 * ViolationCity: from a master list when it exists; else the letters before "/" of "City/County of Occurrence" ("LA/CA" -> "LA");
@@ -12,6 +12,7 @@ code, Area) are left as described in the sheet:
 """
 import difflib
 import re
+import unicodedata
 from datetime import date
 
 import extractor
@@ -24,17 +25,18 @@ CITY_DEFAULT, NO_DATE = "CTY", "999999"
 DIVIDERS = ("W/OF", "S/OF", "N/OF", "E/OF", "BTWN", "FROM", "TO", "@", "/", "-")   # owner's list (sheet row 2)
 STREET_TYPES = {   # written word or abbreviation -> the abbreviation that is keyed (owner's sheet rows 3 and 5: AV BLDG BL DR PL RD ST)
     "AVENUE": "AV", "AVE": "AV", "AV": "AV", "BOULEVARD": "BL", "BLVD": "BL", "BL": "BL", "STREET": "ST", "ST": "ST",
-    "BIVD": "BL", "B1VD": "BL", "BLVO": "BL", "BIVO": "BL", "BLVD.": "BL",
+    "BIVD": "BL", "BVD": "BL", "DRV": "DR", "B1VD": "BL", "8LVD": "BL", "BLVO": "BL", "BIVO": "BL", "BLVD.": "BL",
     "DRIVE": "DR", "DR": "DR", "ROAD": "RD", "RD": "RD", "PLACE": "PL", "PL": "PL", "BLDG": "BLDG", "BUILDING": "BLDG",
 }
 OFFICER_CAPTION = ("ARRESTING OR CITING OFFICER", "ARRESTING OFFICER", "CITING OFFICER", "DECLARANT")
-SERIAL_RE = re.compile(r"(?<!LIDAR )(?<!RADAR )\b(?:SERIAL\s*(?:NO|#|NUMBER)|[IT1L]\.\s?[DO0]\.|I\.?\s?D\.?\s*(?:NO|#)|ID\s*NO|BADGE)", re.I)
+SERIAL_RE = re.compile(r"(?<!LIDAR )(?<!RADAR )\b(?:SERIAL\s*(?:NO|#|NUMBER)|[IT1L]\s?[.,]\s?[DO0]\s?[.,]|I\.?\s?D\.?\s*(?:NO|#)|ID\s*NO|BADGE)", re.I)
 MAX_STREET = 12
 LOCATION_CAPTION = re.compile(r"L.C.TION\s*OF\s*V|L.C\w{1,2}ION\s*OF\s*V|[_\W]?OC\w{1,2}ION\s*OF\s*V|VIOLATION\s*AT\b", re.I)
-CITY_CAPTION = re.compile(r"C\w{2}Y\s*/\s*C\w{2}N\w{1,2}\s*OF\s*OCC", re.I)   # "City/Counly of Occurrence", "Cily/County ..."
+CITY_CAPTION = re.compile(r"C\w{2}Y\s*/\s*C\w{2}N\w{1,2}\s*[A-Z]{2}\s*OCC", re.I)   # "City/Counly of Occurrence", "Cily/County ..."
 
 
 def _fold(text):
+    text = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))   # "APPEAŘ" -> "APPEAR"
     return re.sub(r"[^A-Z0-9]", "", text.upper())
 
 
@@ -49,11 +51,12 @@ def _find(lines, words, after=None):
     return None
 
 
-def _above(lines, caption, gap=2.2, x_margin=0.5):
-    """Lines directly above a caption (the value is printed or written on the line above it), nearest first."""
+def _above(lines, caption, gap=2.2, x_margin=0.5, overlap=0.3):
+    """Lines directly above a caption (the value is printed or written on the line above it), nearest first.
+    overlap: how far a line may reach into the caption's height (a name written tight over its caption)."""
     found = []
     for o in lines:
-        if o is caption or o.bottom > caption.top + 0.3 * caption.height:
+        if o is caption or o.bottom > caption.top + overlap * caption.height:
             continue
         if caption.top - o.bottom > gap * caption.height:
             continue
@@ -63,8 +66,8 @@ def _above(lines, caption, gap=2.2, x_margin=0.5):
     return sorted(found, key=lambda o: -o.bottom)
 
 
-def _below(lines, caption, gap=3.0):
-    found = [o for o in lines if o is not caption and o.top >= caption.bottom - 0.3 * caption.height
+def _below(lines, caption, gap=3.0, overlap=0.3):
+    found = [o for o in lines if o is not caption and o.top >= caption.bottom - overlap * caption.height
              and o.top - caption.bottom <= gap * caption.height
              and min(o.right, caption.right + caption.height * 12) - max(o.left, caption.left - caption.height) > 0]
     return sorted(found, key=lambda o: (o.top, o.left))
@@ -118,14 +121,20 @@ def parse_long_date(text):
 
 def parse_time(text):
     """hhmm (12 hour, no colon) from '08:30', '8:30 AM', '0830'; '' if none."""
+    text = re.sub(r"(?<=\d)B(?=\s*:)", "8", re.sub(r"(?<![A-Z])B(?=\s*:\s*\d{2})", "8", text.upper()))   # "B:00", "0B:30" (a B for the 8)
     found = re.search(r"(?<!\d)(\d{1,2})\s*[:.]\s*(\d{2})(?!\d)", text)
+    glued = re.search(r"(?<!\d)(\d{2})\s*:\s*(\d)(?=\s*[AP]M\b)", text, re.I)   # "08:0AM": the second minute digit is lost
     if found:
         hour, minute = int(found[1]), int(found[2])
+    elif glued:
+        hour, minute = int(glued[1]), int(glued[2]) * 10
     else:
         found = re.search(r"(?<!\d)(\d{2})(\d{2})(?!\d)", text)
         if not found:
             return ""
         hour, minute = int(found[1]), int(found[2])
+    if hour == 0 and found and re.match(r"0\s*[:.]", found[0]):   # "0:00", "0:30": the 8 of "08:00" was lost under the underline (no court time is 12:xx: Final output 2026-12-23)
+        hour = 8
     if not (0 <= hour <= 23 and 0 <= minute <= 59):
         return ""
     hour = hour - 12 if hour > 12 else hour
@@ -142,12 +151,33 @@ DIVIDER_PATTERN = (r"\s*(?:\b(?:(?:[NSEW]|NORTH|SOUTH|EAST|WEST)\s*/?\s*OF|BTWN|
 def split_location(text):
     """(street, street type, cross street, cross street type) from 'E 6TH ST / MATEO ST'. The text before the first divider
     is the violation street, the text after it the cross street (owner's sheet, rows 2-5)."""
+    text = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))   # "AVENUÉ" -> "AVENUE"
+    text = re.sub(r"\(\s*(?:1\s*)?-\s*(\d{2,3})\b", r" I \1 ", text)           # "(-10" is "I-10": its bracket is not a note
     text = " ".join(re.sub(r"\([^)]*\)?", " ", text.upper()).replace("&", "/").split())   # "(SMF)" notes are not keyed
+    text = re.sub(r"\bINTERSECTION\s+OF\b", " ", text)                    # "AT INTERSECTION OF BURBANK BLVD": only the street is keyed
+    text = re.sub(r"\b([NSEW])\s*/\s*O\b(?!\s*[A-Z]/)", r"\1 OF", text)     # "E/O KANAN", "W/O": east of, west of (O/C is a different code)
+    text = re.sub(r"(\d|\b[NSEW]B)\s+J?([NSEW])O\s+(?=[A-Z])", r"\1 \2 OF ", text)   # "US-101 WO HAYVENHURST", "I-405 NO BURBANK", "SB JSO SHERMAN": the slash was lost
+    text = re.sub(r"\bO/C\b", "OSLC", text)                                 # "RINALDI O/C" is one name, not a divider
+    text = re.sub(r"\s+OFF$", "", text)                                      # "WOODMAN AVE OFF": the ramp word is not keyed
+    text = re.sub(r"\b(?:[NSEW]\s*/?\s*B\s+)?(?:ON|OFF)[\s-]*RAMP\b", " ", text)   # "OFF-RAMP", "E/B ONRAMP" are not keyed
+    text = re.sub(r"\b(NORTH|SOUTH|EAST|WEST|[NSEW]B)\s+1?\s*-\s*(\d{2,3})\b", r"\1 I \2", text)   # "SOUTH -110", "WEST 1-10": the I was lost
+    text = re.sub(r"\s+LOS\s+ANGELE?S?\s*$", "", text)                    # the city printed after the cross street
+    text = " ".join(text.split())
+    text = re.sub(r"(\d)\s?POF\s+(?=(?:[NSEW]|NORTH|SOUTH|EAST|WEST)\s*/?\s*OF\b)", r"\1 ", text)   # "SR-60POF EAST OF I-10": P is a speck
     text = re.sub(r"(\d)\s?POF\b", r"\1 OF", text)                       # "SR-60POF" read for "SR-60 OF"
     text = re.sub(r"\b([NSEW])/B\b", r"\1B", text)                         # W/B is a direction, not a divider
     text = FREEWAY.sub(lambda m: f"{m[1]} {m[2]}", text)                    # "SR2", "I-110", "SR-60" -> "SR 2", "I 110"
     parts = re.split(DIVIDER_PATTERN, text, maxsplit=1)
     first, second = parts[0], parts[1] if len(parts) > 1 else ""
+    if not second:   # no divider: a freeway name ends the street ("I 10 SANTA MONICA FWY SANTA FE"), or a route number ("SOUTH 710 ATLANTIC BL")
+        found = re.match(r"^(.*?\b(?:FWY|FREEWAY))\s+(\S.*)$", first) or \
+            re.match(r"^((?:NORTH|SOUTH|EAST|WEST|[NSEW]B)\s+(?:(?:I|SR|US|CA)\s+)?\d{1,3})\s+(?!(?:FWY|FREEWAY)\b)([A-Z]{3,}.*)$", first)
+        if found:
+            first, second = found[1], found[2]
+    if not second:   # "WEST BURBANK I 405": the freeway at the end is the cross street (a freeway alone after a direction is the street)
+        found = re.match(r"^((?:(?:NORTH|SOUTH|EAST|WEST)\s+)?[A-Z]{3,}(?:\s+[A-Z]{3,})*?)\s+((?:I|SR|US|CA)\s+\d{1,3})$", first)
+        if found and not re.search(r"\b(?:FWY|FREEWAY)\b", first) and not re.fullmatch(r"(?:NORTH|SOUTH|EAST|WEST)\s+(?:I|SR|US|CA)\s+\d{1,3}", first):
+            first, second = found[1], found[2]
     if not second:   # "WEST 120TH ST WILMINGTON AVE": a street type in the middle ends the first street
         words = first.split()
         for i, word in enumerate(words[:-1]):
@@ -155,6 +185,10 @@ def split_location(text):
                 first, second = " ".join(words[:i + 1]), " ".join(words[i + 1:])
                 break
     second = re.sub(r"^(?:(?:[NSEW]|NORTH|SOUTH|EAST|WEST)\s*/?\s*OF|AT|AND|@|NEAR|TO|ONTO|ON)\s+", "", second.strip())
+    second = re.split(r"\b(?:[NSEW]|NORTH|SOUTH|EAST|WEST)\s*/?\s*OF\s+", second)[-1] if re.search(
+        r"\b(?:[NSEW]|NORTH|SOUTH|EAST|WEST)\s*/?\s*OF\s+\S", second) else second   # "FROM MANCHESTER SOUTH OF MANCHESTER AVE": the last name
+    if "/" in second:   # "SANTA FE/MAETO": the cross street is the last name
+        second = second.rsplit("/", 1)[-1].strip()
     words = first.split()
     if len(words) > 2 and re.fullmatch(r"\d{1,6}", words[0]) and not second:   # "4500 E CARSON ST": number, then the street
         first, second = words[0], " ".join(words[1:])
@@ -176,13 +210,15 @@ STREET_WORD_VARIANTS = {"VLA": "VIA", "V1A": "VIA", "GARFLELD": "GARFIELD", "WHI
 
 def street_and_type(text):
     """('E 6TH', 'ST'): the street keyed without punctuation (at most 12 characters) and the street type abbreviation."""
-    text = _unglue(re.sub(r"[^A-Z0-9 ]", " ", text.upper()).strip())
+    text = text.upper().replace("O/C", "OSLASHC").replace("OSLC", "OSLASHC")
+    text = re.sub(r"(?<=\d)\.(?=\d)", "", text)                           # "0.25 MILES" is keyed 025: the point is removed, not a space
+    text = _unglue(re.sub(r"[^A-Z0-9 ]", " ", text).strip())
     words = [STREET_WORD_VARIANTS.get(w, w) for w in text.split()]
     kind = ""
     if len(words) > 1 and words[-1] in STREET_TYPES:
         kind = STREET_TYPES[words[-1]]
         words = words[:-1]
-    return " ".join(words)[:MAX_STREET].strip(), kind
+    return " ".join(words).replace("OSLASHC", "O/C")[:MAX_STREET].strip(), kind
 
 
 # ------------------------------------------------------------------ officer
@@ -191,6 +227,9 @@ SURNAME_PREFIXES = {"ST", "DE", "DEL", "LA", "LE", "VAN", "VON", "MC", "MAC", "S
 
 def officer_last_name(text):
     """The officer's last name from '32961 - LOCKHART, ROBERT', 'Jeannette St Onge', 'Officer Joel Givens', 'LOPEZ, J'."""
+    glued = re.fullmatch(r"\W*[A-Za-z]*?[a-z]{4,}[A-Z]?([A-Z][a-z]{2,})\W*", text.strip())   # "PeterZorbin", "PeterAZorbin": no space was read between the names
+    if glued:
+        return glued[1].upper()
     text = text.upper()
     had_badge = bool(re.match(r"^\s*[A-Z]?\d{3,}\b", text))
     text = re.sub(r"^[\s\d#\-.:]+", "", text)                    # a leading badge number
@@ -265,9 +304,9 @@ def extract(lines, page_size, gray=None, master_city=phase3_lists.city_code):
             break
     if not results["AppearDate"].value:
         results["AppearDate"] = Result(NO_DATE, "date_not_found")
-    at = _find(top, ("APPEAR IN COURT AT",))
+    at = _find(top, ("APPEAR IN COURT AT", "IN COURT AT"))
     if at is not None:
-        value = parse_time(at.text.split("AT", 1)[-1] if "AT" in at.text.upper() else at.text)
+        value = parse_time(re.split(r"COURT\s*AT", at.text, maxsplit=1, flags=re.I)[-1] if re.search(r"COURT\s*AT", at.text, re.I) else at.text)
         if not value:   # the time may be a separate line to the right
             for o in extractor._beside(clean, at):
                 value = value or parse_time(o.text)
@@ -282,14 +321,17 @@ def extract(lines, page_size, gray=None, master_city=phase3_lists.city_code):
     if city_caption is None:     # the caption misread by a letter
         city_caption = next((l for l in sorted(clean, key=lambda l: (l.top, l.left)) if CITY_CAPTION.search(l.text)), None)
     if caption is not None:
-        under = [o for o in _below(clean, caption, 3.2) if o is not city_caption
+        under = [o for o in _below(clean, caption, 3.2, overlap=1.0) if o is not city_caption   # a first line printed tight under the caption (Glendale)
+                 
                  and not re.search(r"city|unless indicated|comments|beat|area|perm", o.text, re.I)]
-        under = [o for o in under if abs(o.left - caption.left) < 0.06 * width]
+        under = [o for o in under if abs(o.left - caption.left) < 0.10 * width]   # the second line may be indented
         stop = [o.top for o in clean if o.top > caption.bottom and re.search(
             r"city\s*/?\s*county|^beat|comments|patrol|violations? not|declare|^perm|^area", o.text, re.I)]
         if stop:
             under = [o for o in under if o.top < min(stop) - 0.2 * o.height]
         value = under[0].text if under else ""
+        if len(under) > 1 and re.match(r"\s*(?:AT|@)\s+\S", value, re.I):   # "at WEST HONOLULU AVENUE" over "AT LOWELL AVENUE"
+            value = re.sub(r"^\s*(?:AT|@)\s+", "", value, flags=re.I) + " / " + under[1].text
         street, kind, cross, cross_kind = split_location(value)
         if not cross and len(under) > 1:             # the cross street printed on the next line
             value = value + " / " + under[1].text
@@ -326,7 +368,7 @@ def extract(lines, page_size, gray=None, master_city=phase3_lists.city_code):
             break
 
     def _near(caption, wanted):
-        for o in [*_above(clean, caption), *_below(clean, caption, 1.6)]:
+        for o in [*_above(clean, caption, overlap=0.9), *_below(clean, caption, 1.6)]:
             if o is not caption and wanted(o.text):
                 return o.text
         return ""
@@ -381,6 +423,16 @@ def extract(lines, page_size, gray=None, master_city=phase3_lists.city_code):
                 code = code or phase3_lists.area_code(o.text)
             if code:
                 results["Area"] = Result(code, "", [caption.text], True)
+                break
+
+    # --- division: the master list's code of the division printed after the caption "Division" (owner 2026-12-23)
+    if master_city:
+        for caption in sorted((l for l in clean if _fold(l.text) in ("DIVISION", "DIV")), key=lambda l: (l.top, l.left)):
+            code = ""
+            for o in [*extractor._beside(clean, caption), *_below(clean, caption, 1.6)]:
+                code = code or phase3_lists.division_code(o.text)
+            if code:
+                results["Division"] = Result(code, "", [caption.text], True)
                 break
 
     # --- fixed values from the owner's sheet

@@ -20,13 +20,17 @@ def default_row(batch, image):
 
 def _reread_time(results, lines, gray, recognize, record):
     """The appear time is often printed over an underline ("AT_08:30") and is cut short by the first reading ("AT_:30").
-    When it is blank, the right part of that line is read again on its own, enlarged. Only a blank value is changed."""
-    if results["AppearInCourtAt"].value:
-        return
+    When it is blank, or its hour lost a digit to the underline ("AT_0:30", "AT B:00"; owner 2026-12-23: 08:30 was keyed),
+    the right part of that line is read again on its own, enlarged."""
+    import re
+
     import cv2
     import numpy as np
-    caption = phase3._find([l for l in lines if l.top < 0.30 * gray.shape[0]], ("APPEAR IN COURT AT",))
+    caption = phase3._find([l for l in lines if l.top < 0.30 * gray.shape[0]], ("APPEAR IN COURT AT", "IN COURT AT"))
     if caption is None:
+        return
+    short_hour = bool(re.search(r"AT[\W_]{0,3}[0-9B]?\s*:\s*\d{2}", caption.text.upper())) and not re.search(r"\d{2}\s*:\s*\d{2}", caption.text)
+    if results["AppearInCourtAt"].value and not short_hour:
         return
     try:
         width = caption.right - caption.left
@@ -40,6 +44,8 @@ def _reread_time(results, lines, gray, recognize, record):
         text, score = recognize([np.repeat(crop[:, :, None], 3, axis=2)])[0]
         value = phase3.parse_time(text)
         results["AppearInCourtAt"].raw.append(text)
+        if short_hour and not re.search(r"\d\s*:\s*\d{2}", text):
+            value = ""   # the second reading found no hour digit at all: the first value stays
         if value and score >= extractor.MIN_SCORE:
             results["AppearInCourtAt"].value, results["AppearInCourtAt"].reason = value, ""
         record["time_reread"] = text

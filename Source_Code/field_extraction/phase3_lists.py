@@ -34,9 +34,15 @@ def load_from_excel(path=MASTER):
                     spellings.setdefault(word.strip(), str(r[3]).strip())
         areas = {str(r[0]).strip(): str(r[1]).strip() for r in _rows(book, "AREAOFOCCURANCE") if r[0] and r[1]}
         officers = [[str(r[1]).strip(), str(r[2]).strip()] for r in _rows(book, "OFFICERNAME") if r[1] and r[2]]
+        divisions = {}   # printed name or short form -> DivisionCode (sheet DIVISION_OFFICER_AREA_MASTER, owner 2026-12-23)
+        for r in _rows(book, "DIVISION_OFFICER_AREA_MASTER"):
+            if r[0] and str(r[0]).strip() != "99":
+                for word in (r[1], r[2]):
+                    if word:
+                        divisions.setdefault(" ".join(str(word).upper().split()), str(r[0]).strip())
     finally:
         book.close()
-    return {"cities": cities, "spellings": spellings, "areas": areas, "officers": officers}
+    return {"cities": cities, "spellings": spellings, "areas": areas, "officers": officers, "divisions": divisions}
 
 
 def save_bundled(data, path=BUNDLED):
@@ -146,6 +152,20 @@ def area_code(text, valid=None):
     return _match(value, _lookup_table(areas), cutoff=0.8)
 
 
+def division_code(text, valid=None):
+    """The Division code of a printed division ('HOLLYWOOD' or 'HWD' -> 06); a code that is in the list is kept; else ''."""
+    valid = lists() if valid is None else valid
+    divisions = valid.get("divisions", {})
+    value = " ".join(re.sub(r"[^A-Za-z0-9 ]", " ", text or "").upper().split())
+    if not divisions or not value:
+        return ""
+    if value in divisions:
+        return divisions[value]
+    if value in divisions.values():
+        return value
+    return _match(value, _lookup_table(divisions), cutoff=0.86)
+
+
 def _officer_index(valid):
     if "_index" not in valid:
         by_badge, by_name = {}, {}
@@ -154,6 +174,9 @@ def _officer_index(valid):
             by_name.setdefault(name.upper(), set()).add(badge)
         valid["_index"] = (by_badge, by_name)
     return valid["_index"]
+
+
+NAME_PREFIXES = {"MC", "DE", "DI", "LA", "LE", "EL", "AL", "ST"}   # real two-letter surname starts (MAC is three letters: MACBRANNIC is cut by no rule)
 
 
 def correct_officer(name, badge, valid=None):
@@ -169,6 +192,8 @@ def correct_officer(name, badge, valid=None):
     key = name.upper()
     if key not in by_name:
         for cut in (1, 2):
+            if cut == 2 and key[:2] in NAME_PREFIXES:   # "MCBRANNIC" is a real surname, not "BRANNIC" with stray letters
+                continue
             if len(key) - cut >= 4 and key[cut:] in by_name:
                 return key[cut:], badge
     return name, badge

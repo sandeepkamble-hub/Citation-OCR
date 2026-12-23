@@ -41,12 +41,12 @@ FINAL_FIELDS = tuple(f for f in FIELDS if f in FINAL_LAYOUT)
 NOT_IN_FINAL = tuple(f for f in FIELDS if f not in FINAL_LAYOUT)   # Traffic, NonTraffic: nothing to compare with
 
 # Phase 3 fields in the same Final output record (same position sheet). Fields without a position in the sheet (Court
-# Location, Signature, the three check boxes, Name / Address of the court) cannot be compared with the Final output.
+# Location, the three check boxes, Name / Address of the court) cannot be compared with the Final output.
 FINAL_LAYOUT_PHASE3 = {
     "ViolationCity": (466, 471), "ViolationSt": (716, 727), "StreetType": (728, 729), "ViolationCrossSt": (730, 741),
     "CrossStreetType": (742, 743), "AppearDate": (380, 385), "AppearInCourtAt": (937, 940), "OfficerBadge": (650, 679),
     "OfficerLastName": (530, 649), "Area": (714, 715), "Division": (525, 526), "Details": (527, 528),
-    "ToBeNotified": (1351, 1351), "NightCourt": (1353, 1353),
+    "ToBeNotified": (1351, 1351), "Signature": (1352, 1352), "NightCourt": (1353, 1353),   # Signature added 2026-12-23
 }
 FINAL_LAYOUT_BY_PHASE = {phases.PHASE1.name: FINAL_LAYOUT, phases.PHASE3.name: FINAL_LAYOUT_PHASE3}
 

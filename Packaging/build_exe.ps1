@@ -17,7 +17,7 @@ if (Test-Path "$src\core\phase3_codes.json") { $phase3Copy = @('--add-data', "$s
   --paths "$src\batch_processing" --paths "$src\image_processing" --paths "$root\Testing\Evaluation\Phase1b\src" `
   --hidden-import app_config --hidden-import engine --hidden-import run_batch --hidden-import csv_writer `
   --hidden-import checks --hidden-import section --hidden-import extractor --hidden-import captions --hidden-import normalization `
-  --hidden-import line_budget --hidden-import page_split --hidden-import chp_layout --hidden-import checkbox --hidden-import code_lists --hidden-import cell_reread --hidden-import phase3_lists --hidden-import phase3_regions --hidden-import phase3 --hidden-import phase3_boxes --hidden-import phase3_step --hidden-import phases --hidden-import openpyxl --hidden-import field_scoring --hidden-import PIL.ImageTk `
+  --hidden-import line_budget --hidden-import page_split --hidden-import chp_layout --hidden-import checkbox --hidden-import code_lists --hidden-import cell_reread --hidden-import phase3_lists --hidden-import phase3_regions --hidden-import phase3 --hidden-import phase3_boxes --hidden-import phase3_step --hidden-import phases --hidden-import openpyxl --hidden-import field_scoring --hidden-import PIL.ImageTk --hidden-import gloss_style `
   --add-data "$src\batch_processing\assets;assets" --add-data "$src\core\valid_codes.json;." @phase3Copy `
   --exclude-module torch --exclude-module transformers --exclude-module sentencepiece `
   --collect-all rapidocr --copy-metadata rapidocr --copy-metadata onnxruntime `

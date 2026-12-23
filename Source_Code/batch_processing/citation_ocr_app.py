@@ -19,10 +19,13 @@ sys.path[:0] = [str(SRC / sub) for sub in ("core", "ocr_engine", "field_extracti
 import app_config as cfg  # noqa: E402
 import run_batch  # noqa: E402
 import time_report  # noqa: E402
+import gloss_style  # noqa: E402
 
-GREEN, BLUE, INK, MUTED, LINE, BG, WHITE = "#12c28b", "#1769e0", "#1f2328", "#5d6672", "#dfe4ea", "#f3f6fa", "#ffffff"
+GREEN, BLUE, INK, MUTED, LINE, BG, WHITE = "#12c28b", "#1769e0", "#1f2328", "#5d6672", "#b9c2d3", "#e3e8f1", "#ffffff"
 OK_BG, OK_FG, WARN_BG, WARN_FG, BAD_FG = "#e0f6ec", "#0a7a54", "#fff1d6", "#9a5f00", "#d0342c"
 NAVY, NAV_SELECTED, NAV_TEXT, NAV_EXIT = "#14324f", "#1f4d78", "#cfe0f2", "#ff9b94"   # left bar
+TICK_ON, TICK_OFF = "\u2611", "\u2610"      # ballot box with / without a tick
+BATCH_LIST_ROWS = 5                # batches visible at once in the list under the input folder
 BATCH_ROWS = 4                     # batch rows visible at once in the Batches panel (more scroll)
 FONT = "Segoe UI"
 MODE_PHASEWISE, MODE_ALL = "Phasewise OCR", "All Phases OCR"
@@ -31,7 +34,8 @@ AVAILABLE = ("Phase 1", "Phase 3")   # OCR built so far; Phase 2 and All phases 
 HELP_TEXT = (
     "1. The INPUT folder starts empty (Browse opens C:\\Citations_new\\Images). Choose either a batch folder of TIFF\n"
     "   images (its name is the batch number), or a folder that holds several batch folders: every batch folder\n"
-    "   inside is read, one after the other. The batch header image 00000000.tif is not read; it gets a blank row.\n"
+    "   inside is listed below the folder box: click the batches you want to read (Ctrl or Shift for several, or\n"
+    "   Select all / Clear); only the chosen batches are read, one after the other. The batch header image 00000000.tif is not read; it gets a blank row.\n"
     "   All data is written in capitals.\n"
     "2. The OUTPUT folder starts as C:\\Citations_new\\OCR Output. The CSV is saved inside a folder named with\n"
     "   today's date and then the phase (created if missing), e.g. C:\\Citations_new\\OCR Output\\2026-12-08\\Phase 1\\<BatchName>_Phase 1.csv.\n"
@@ -104,9 +108,15 @@ class App:
         self.batch_no, self.batch_count, self.batch_name, self.batch_seen = 0, 1, "", False
         self.batch_sizes, self.report = {}, []
         root.title(f"Prodocs Citation OCR  -  {cfg.COMPANY_NAME}")
-        root.geometry("1100x820")
+        root.geometry("1100x820")   # the size after "restore"; the window opens maximised (owner 2026-12-23)
         root.minsize(960, 760)
+        try:
+            root.state("zoomed")
+        except Exception:
+            pass
         root.configure(bg=BG)
+        self.listed, self.listed_sizes, self.listed_folder, self.listed_stale = [], {}, None, False
+        self.ticked = set()
         self.input_var = tk.StringVar(value=first_folder)   # empty until a batch is chosen: no counts shown before
         self.output_var = tk.StringVar(value=str(cfg.PRODUCTION_CSV_DIR))
         self._styles()
@@ -120,15 +130,47 @@ class App:
         style = self.ttk.Style()
         style.theme_use("clam")
         style.configure("Blue.Horizontal.TProgressbar", troughcolor="#e6ebf1", background=BLUE, bordercolor="#e6ebf1",
-                        lightcolor=BLUE, darkcolor=BLUE, thickness=12)
+                        lightcolor="#6aa6ff", darkcolor="#0d4fb8", thickness=14)   # light top, dark bottom: a raised bar
         style.configure("Treeview", rowheight=26, font=(FONT, 10), background=WHITE, fieldbackground=WHITE,
                         borderwidth=0)
         style.configure("Treeview.Heading", font=(FONT, 10, "bold"), background=WHITE, foreground=MUTED,
                         relief="flat")
         style.map("Treeview", background=[("selected", "#e8f6f1")], foreground=[("selected", INK)])
 
+    def _batch_list(self, card):
+        """The batches found in the input folder, in the same card as the folder: click to choose the ones to read
+        (Ctrl or Shift for several). Nothing is ticked when a folder is picked."""
+        tk, ttk = self.tk, self.ttk
+        tk.Label(card, text="Batches in this folder (tick the batches to read)", font=(FONT, 9, "bold"), bg=WHITE,
+                 fg=MUTED).pack(anchor="w", padx=12)
+        body = tk.Frame(card, bg=WHITE)
+        body.pack(fill="x", padx=12, pady=(2, 4))
+        self.batch_list = tk.Listbox(body, selectmode="browse", exportselection=False, height=BATCH_LIST_ROWS,
+                                     font=(FONT, 10), relief="solid", bd=1, activestyle="none", bg=WHITE,
+                                     selectbackground="#e8f0fb", selectforeground=INK)
+        scroll = ttk.Scrollbar(body, orient="vertical", command=self.batch_list.yview)
+        self.batch_list.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        self.batch_list.pack(side="left", fill="x", expand=True)
+        self.batch_list.bind("<Button-1>", self.toggle_batch)        # a click ticks or unticks the batch under the pointer
+        self.batch_list.bind("<space>", lambda _e: self.toggle_batch(None))
+        buttons = tk.Frame(card, bg=WHITE)
+        buttons.pack(fill="x", padx=12, pady=(0, 2))
+        self.select_all_button = self._btn(buttons, "Select all", self.select_all_batches, pady=2)
+        self.select_all_button.pack(side="left")
+        self.clear_button = self._btn(buttons, "Clear", self.clear_batch_selection, pady=2)
+        self.clear_button.pack(side="left", padx=(6, 0))
+        self.selected_text = tk.StringVar()
+        tk.Label(buttons, textvariable=self.selected_text, font=(FONT, 9), bg=WHITE, fg=MUTED).pack(side="left", padx=10)
+
     def _card(self, parent):
-        return self.tk.Frame(parent, bg=WHITE, highlightbackground=LINE, highlightthickness=1)
+        """A white card with a thin edge and a darker lip along its bottom (a raised look)."""
+        card = self.tk.Frame(parent, bg=WHITE, highlightbackground=LINE, highlightthickness=1)
+        self.tk.Frame(card, bg="#c9d1df", height=3).pack(side="bottom", fill="x")
+        return card
+
+    def _btn(self, parent, text, command, pri=False, **kw):
+        return gloss_style.gloss_button(self.tk, parent, text, command, pri=pri, **kw)
 
     def _sidebar(self):
         """Narrow dark bar: an icon with its name below it (New batch, Output, Logs, Help; Exit at the bottom)."""
@@ -178,29 +220,8 @@ class App:
         tk.Label(head, text=f"Citation OCR  ·  {cfg.COMPANY_NAME}  ·  runs offline on this PC", font=(FONT, 9),
                  bg=BG, fg=MUTED).pack(side="right", padx=14)
 
-        paths = tk.Frame(main, bg=BG)
-        paths.pack(fill="x", pady=(14, 0))
-        paths.columnconfigure((0, 1), weight=1, uniform="p")
-        self.input_hint, self.output_hint = tk.StringVar(), tk.StringVar()
-        for col, (title, var, command, hint) in enumerate((
-                ("Input folder", self.input_var, self.pick_input, self.input_hint),
-                ("Output folder", self.output_var, self.pick_output, self.output_hint))):
-            card = self._card(paths)
-            card.grid(row=0, column=col, sticky="nsew", padx=(0, 8) if col == 0 else (8, 0))
-            tk.Label(card, text=title, font=(FONT, 10, "bold"), bg=WHITE, fg=INK).pack(anchor="w", padx=12, pady=(10, 0))
-            line = tk.Frame(card, bg=WHITE)
-            line.pack(fill="x", padx=12, pady=6)
-            tk.Entry(line, textvariable=var, font=(FONT, 10), relief="solid", bd=1).pack(side="left", fill="x",
-                                                                                          expand=True, ipady=4)
-            tk.Button(line, text="Browse…", command=command, font=(FONT, 10), bg=WHITE, relief="solid", bd=1,
-                      padx=10, cursor="hand2").pack(side="left", padx=(6, 0))
-            tk.Label(card, textvariable=hint, font=(FONT, 9), bg=WHITE, fg=MUTED, wraplength=400, justify="left",
-                     anchor="w").pack(anchor="w", padx=12, pady=(0, 10))
-        self.input_var.trace_add("write", lambda *_: self.refresh_hints())
-        self.output_var.trace_add("write", lambda *_: self.refresh_hints())
-
         mode = self._card(main)
-        mode.pack(fill="x", pady=(12, 0))
+        mode.pack(fill="x", pady=(14, 0))
         tk.Label(mode, text="OCR type", font=(FONT, 10, "bold"), bg=WHITE, fg=INK).pack(side="left", padx=(12, 14),
                                                                                        pady=8)
         self.mode_var = tk.StringVar(value=MODE_PHASEWISE)          # default: phase-wise OCR
@@ -216,29 +237,27 @@ class App:
                                       font=(FONT, 10))
         self.phase_box.pack(side="left", padx=(0, 18), after=self.mode_buttons[0])
 
-        actions = tk.Frame(main, bg=BG)
-        actions.pack(fill="x", pady=(12, 0))
-        self.start_button = tk.Button(actions, text="▶  Start", command=self.start, font=(FONT, 11, "bold"), bg=BLUE,
-                                      fg=WHITE, activebackground="#1356b8", activeforeground=WHITE, relief="flat",
-                                      padx=26, pady=7, cursor="hand2", disabledforeground="#cfd8e8")
-        self.start_button.pack(side="left")
-        self.pause_button = tk.Button(actions, text="⏸  Stop", command=self.toggle_pause, font=(FONT, 10, "bold"), bg=WHITE,
-                                      relief="solid", bd=1, padx=14, pady=6, cursor="hand2", state="disabled")
-        self.pause_button.pack(side="left", padx=(10, 0))
-        self.report_button = tk.Button(actions, text="⬇  Download time report", command=self.download_report,
-                                       font=(FONT, 10), bg=WHITE, relief="solid", bd=1, padx=14, pady=6,
-                                       cursor="hand2", state="disabled")
-        self.report_button.pack(side="left", padx=(10, 0))
-        self.refresh_button = tk.Button(actions, text="↻  Refresh", command=self.refresh_all, font=(FONT, 10), bg=WHITE,
-                                        relief="solid", bd=1, padx=14, pady=6, cursor="hand2")
-        self.refresh_button.pack(side="left", padx=(10, 0))
-        self.handwriting_var = tk.BooleanVar(value=False)
-        available = (cfg.APP_DIR / "Models" / "trocr-small-handwritten" / "config.json").is_file()
-        self.handwriting_check = tk.Checkbutton(
-            actions, text="Handwritten forms (slower)" if available else "Handwritten forms (model not installed)",
-            variable=self.handwriting_var, bg=BG, font=(FONT, 10), activebackground=BG, anchor="w",
-            state="normal" if available else "disabled")
-        self.handwriting_check.pack(side="left", padx=(18, 0))
+        paths = tk.Frame(main, bg=BG)
+        paths.pack(fill="x", pady=(12, 0))
+        paths.columnconfigure((0, 1), weight=1, uniform="p")
+        self.input_hint, self.output_hint = tk.StringVar(), tk.StringVar()
+        for col, (title, var, command, hint) in enumerate((
+                ("Input folder", self.input_var, self.pick_input, self.input_hint),
+                ("Output folder", self.output_var, self.pick_output, self.output_hint))):
+            card = self._card(paths)
+            card.grid(row=0, column=col, sticky="nsew", padx=(0, 8) if col == 0 else (8, 0))
+            tk.Label(card, text=title, font=(FONT, 10, "bold"), bg=WHITE, fg=INK).pack(anchor="w", padx=12, pady=(10, 0))
+            line = tk.Frame(card, bg=WHITE)
+            line.pack(fill="x", padx=12, pady=6)
+            tk.Entry(line, textvariable=var, font=(FONT, 10), relief="solid", bd=1).pack(side="left", fill="x",
+                                                                                          expand=True, ipady=4)
+            self._btn(line, "Browse…", command, pady=3).pack(side="left", padx=(6, 0))
+            if col == 0:
+                self._batch_list(card)
+            tk.Label(card, textvariable=hint, font=(FONT, 9), bg=WHITE, fg=MUTED, wraplength=400, justify="left",
+                     anchor="w").pack(anchor="w", padx=12, pady=(0, 10))
+        self.input_var.trace_add("write", lambda *_: self.refresh_hints())
+        self.output_var.trace_add("write", lambda *_: self.refresh_hints())
 
         tiles = tk.Frame(main, bg=BG)
         tiles.pack(fill="x", pady=12)
@@ -248,22 +267,38 @@ class App:
                                                       ("total", "Total images", INK), ("done", "Finished", OK_FG),
                                                       ("warn", "Need a look (warnings)", WARN_FG),
                                                       ("left", "Time left (estimate)", INK))):
-            card = self._card(tiles)
+            card = gloss_style.FigureCard(tk, tiles, caption, {"warn": "#e8a21a", "done": GREEN}.get(key, BLUE),
+                                          font=FONT, muted=MUTED, value_colour=colour)
             card.grid(row=0, column=col, sticky="nsew", padx=4)
-            value = tk.Label(card, text="–", font=(FONT, 22, "bold"), bg=WHITE, fg=colour)
-            value.pack(anchor="w", padx=12, pady=(8, 0))
-            tk.Label(card, text=caption, font=(FONT, 9), bg=WHITE, fg=MUTED).pack(anchor="w", padx=12, pady=(0, 8))
-            self.tile[key] = value
+            self.tile[key] = card.value
 
         self._overlay(main)
         self._batch_panel(main)
-        self.status = tk.Label(main, text="", bg=BG, fg=MUTED,
-                               font=(FONT, 10), anchor="w", justify="left", wraplength=760)
-        self.status.pack(fill="x", pady=(6, 6))
+        actions = tk.Frame(main, bg=BG)
+        actions.pack(fill="x", pady=(6, 4))
+        self.start_button = self._btn(actions, "▶  Start", self.start, pri=True, font=(FONT, 11, "bold"), pady=6, min_width=120)
+        self.start_button.pack(side="left")
+        self.pause_button = self._btn(actions, "⏸  Stop", self.toggle_pause, font=(FONT, 10, "bold"), min_width=104)
+        self.pause_button.configure(state="disabled")
+        self.pause_button.pack(side="left", padx=(10, 0))
+        self.report_button = self._btn(actions, "⬇  Download time report", self.download_report)
+        self.report_button.configure(state="disabled")
+        self.report_button.pack(side="left", padx=(10, 0))
+        self.refresh_button = self._btn(actions, "↻  Refresh", self.refresh_all)
+        self.refresh_button.pack(side="left", padx=(10, 0))
+        self.handwriting_var = tk.BooleanVar(value=False)
+        available = (cfg.APP_DIR / "Models" / "trocr-small-handwritten" / "config.json").is_file()
+        self.handwriting_check = tk.Checkbutton(
+            actions, text="Handwritten forms (slower)" if available else "Handwritten forms (model not installed)",
+            variable=self.handwriting_var, bg=BG, font=(FONT, 10), activebackground=BG, anchor="w",
+            state="normal" if available else "disabled")
+        self.handwriting_check.pack(side="left", padx=(18, 0))
+        self.status = tk.Label(actions, text="", bg=BG, fg=MUTED, font=(FONT, 10), anchor="w", justify="left", wraplength=480)
+        self.status.pack(side="left", padx=(16, 0), fill="x", expand=True)
 
         table_card = self._card(main)
-        table_card.pack(fill="both", expand=True)
-        self.table = ttk.Treeview(table_card, columns=("image", "status", "citation"), show="headings", height=5)
+        table_card.pack(fill="both", expand=True, pady=(0, 6))
+        self.table = ttk.Treeview(table_card, columns=("image", "status", "citation"), show="headings", height=12)
         for key, title, width in (("image", "Image", 220), ("status", "Status", 140), ("citation", "Citation number log / warnings", 300)):
             self.table.heading(key, text=title, anchor="w")
             self.table.column(key, width=width, anchor="w")
@@ -277,7 +312,7 @@ class App:
 
         self.text = tk.Text(main, height=4, state="disabled", wrap="word", font=("Consolas", 9), bg="#0f1720",
                             fg="#c9d6e2", relief="flat")
-        self.text.pack(fill="x", pady=(8, 0), side="bottom", before=table_card)   # never squeezed out by the list
+        # (the black message box is not shown any more; say() still keeps the messages in it, unseen)
         self.say("Everything stays on this PC. Images are never changed. The CSV is saved in a folder named with "
                  "today's date.")
         self.refresh_hints()
@@ -288,7 +323,7 @@ class App:
     def _batch_panel(self, main):
         tk, ttk = self.tk, self.ttk
         card = self._card(main)
-        card.pack(fill="x", pady=(0, 2))
+        card.pack(fill="x", pady=(0, 0))
         head = tk.Frame(card, bg=WHITE)
         head.pack(fill="x", padx=(10, 26), pady=(6, 2))
         self._batch_grid(head)
@@ -323,7 +358,7 @@ class App:
             child.destroy()
         self.batch_rows = {}
         if not batches:
-            tk.Label(self.batch_inner, text="The batches appear here when the input folder is chosen.",
+            tk.Label(self.batch_inner, text="The batches you tick in the list appear here.",
                      font=(FONT, 9), bg=WHITE, fg=MUTED).pack(anchor="w", padx=14, pady=6)
             return
         for batch in batches:
@@ -419,6 +454,7 @@ class App:
         self.status.configure(text="", fg=MUTED)
         self.say("Everything stays on this PC. Images are never changed. The CSV is saved in a folder named with "
                  "today's date.")
+        self.listed_stale = True   # look at the input folder again (new batches may have arrived)
         self.refresh_hints()
 
     def say(self, text):
@@ -430,20 +466,87 @@ class App:
     def find_batches(self):
         text = self.input_var.get().strip()
         try:
-            return run_batch.find_batches(Path(text)) if text and Path(text).is_dir() else []
+            return run_batch.find_batches_deep(Path(text)) if text and Path(text).is_dir() else []
         except OSError:
             return []
 
+    def fill_batch_list(self):
+        """Shows the batches of the input folder in the list (none ticked). Done only when the folder changes, so that a
+        choice made in the list is kept when other things on the screen are refreshed."""
+        folder = self.input_var.get().strip()
+        if folder == self.listed_folder and not self.listed_stale:
+            return
+        same_folder = folder == self.listed_folder
+        kept = {self.listed[i].name for i in self.ticked if i < len(self.listed)} if same_folder else set()   # Refresh keeps the ticks
+        self.listed_folder, self.listed_stale = folder, False
+        self.listed = self.find_batches()
+        self.listed_sizes = {b.name: len(run_batch.list_tiffs(b)) for b in self.listed}
+        self.batch_list.configure(state="normal")
+        self.batch_list.delete(0, "end")
+        self.ticked = {i for i, b in enumerate(self.listed) if b.name in kept}   # nothing is ticked when a new folder is picked: the user chooses
+        for number, batch in enumerate(self.listed):
+            shown = batch.name
+            try:   # a batch inside another folder is shown with that folder: "test_Phase 3 \\ 20261221_2720SC"
+                parts = batch.relative_to(Path(folder)).parts
+                shown = " \\ ".join(parts) if len(parts) > 1 else batch.name
+            except ValueError:
+                pass
+            self.batch_list.insert("end", f"{TICK_ON if number in self.ticked else TICK_OFF}  {shown}   ({self.listed_sizes[batch.name]} image{'s' if self.listed_sizes[batch.name] != 1 else ''})")
+
+    def selected_batches(self):
+        """The batch folders ticked in the list (in list order)."""
+        return [self.listed[i] for i in sorted(self.ticked) if i < len(self.listed)]
+
+    def _show_ticks(self):
+        for i in range(self.batch_list.size()):
+            text = self.batch_list.get(i)[1:]                      # the line without its tick symbol
+            self.batch_list.delete(i)
+            self.batch_list.insert(i, (TICK_ON if i in self.ticked else TICK_OFF) + text)
+
+    def toggle_batch(self, event):
+        if self.running or not self.listed:
+            return "break"
+        index = self.batch_list.nearest(event.y) if event is not None else (self.batch_list.curselection() or (None,))[0]
+        if index is None or index >= len(self.listed):
+            return "break"
+        self.ticked.symmetric_difference_update({index})
+        self._show_ticks()
+        self.batch_list.selection_clear(0, "end")
+        self.selection_changed()
+        return "break"
+
+    def select_all_batches(self):
+        if not self.running:
+            self.ticked = set(range(len(self.listed)))
+            self._show_ticks()
+            self.selection_changed()
+
+    def clear_batch_selection(self):
+        if not self.running:
+            self.ticked = set()
+            self._show_ticks()
+            self.selection_changed()
+
+    def selection_changed(self):
+        if self.running:   # a run is in progress: the choice is locked
+            return
+        self.refresh_hints()
+
     def refresh_hints(self):
         text = self.input_var.get().strip()
-        batches = self.find_batches()
-        count = sum(len(run_batch.list_tiffs(b)) for b in batches)
-        if not batches:
+        self.fill_batch_list()
+        found = len(self.listed)
+        batches = self.selected_batches()
+        count = sum(self.listed_sizes.get(b.name, 0) for b in batches)
+        self.selected_text.set(f"{len(batches)} of {found} ticked" if found else "")
+        if not found:
             self.input_hint.set("Choose the folder that holds the TIFF images, or a folder of batch folders")
-        elif len(batches) == 1:
+        elif not batches:
+            self.input_hint.set(f"{found} batch folder(s) found: tick at least one in the list")
+        elif found == 1:
             self.input_hint.set(f"{count} TIFF images found")
         else:
-            self.input_hint.set(f"{len(batches)} batch folders found ({count} TIFF images). They are read one by one.")
+            self.input_hint.set(f"{len(batches)} of {found} batch folders ticked ({count} TIFF images). They are read one by one.")
         if not self.running:   # counts appear only once a batch folder is chosen
             self.fill_batches(batches)
             self.tile["batches"].configure(text=str(len(batches)) if batches else "–")
@@ -497,6 +600,9 @@ class App:
         for button in self.mode_buttons:
             button.configure(state="disabled" if locked else "normal")
         self.phase_box.configure(state="disabled" if locked else "readonly")
+        self.batch_list.configure(state="disabled" if locked else "normal")   # the choice of batches is locked during a run
+        for button in (self.select_all_button, self.clear_button):
+            button.configure(state="disabled" if locked else "normal")
 
     def close(self):
         from tkinter import messagebox
@@ -623,14 +729,14 @@ class App:
         self.hide_overlay()
         self.tile["left"].configure(text="0 min" if code == 0 else "–")
         if code == 0:
-            self.status.configure(text="Finished. The CSV is saved in the dated folder shown in the messages below.",
+            self.status.configure(text="Finished. The CSV is saved in the dated folder shown in the output folder.",
                                   fg=OK_FG)
             messagebox.showinfo("Finished", f"{self.done} images processed in {self.batch_count} batch(es).\n"
                                             "The CSV files are saved in the output folder, inside a folder named "
                                             "with today's date.\nThe time report is ready: use 'Download time report'.",
                                 parent=self.root)
         elif "STOPPED" not in self.status.cget("text") and "UNEXPECTED" not in self.status.cget("text"):
-            self.status.configure(text="Finished with problems. Read the messages below.", fg=BAD_FG)
+            self.status.configure(text="Finished with problems. Open the Logs folder (left bar) for details.", fg=BAD_FG)
 
     # ---- running
     def toggle_pause(self):
@@ -665,10 +771,15 @@ class App:
         if not out_dir:
             messagebox.showwarning("Output folder", "Please choose an output folder.", parent=self.root)
             return
-        batches = self.find_batches()
-        if not batches:
+        self.fill_batch_list()
+        if not self.listed:
             messagebox.showwarning("Input folder", "No TIFF images were found in that folder or in the folders "
                                                    "inside it.", parent=self.root)
+            return
+        batches = self.selected_batches()
+        if not batches:
+            messagebox.showwarning("Batches", "Please tick at least one batch in the list under the input folder.",
+                                   parent=self.root)
             return
         self.batch_sizes = {b.name: len(run_batch.list_tiffs(b)) for b in batches}
         total = sum(self.batch_sizes.values())

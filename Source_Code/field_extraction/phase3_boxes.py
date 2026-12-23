@@ -6,6 +6,7 @@
 * Signature: "Y" when there is writing above the printed word SIGNATURE ("signed by driver"), else "N".
 A ticked box is found like the AM/PM boxes of Phase 1 (checkbox._square_boxes / _ticked_box).
 """
+import difflib
 import re
 
 import checkbox
@@ -89,11 +90,20 @@ def _signed(gray, lines):
     """True when there is writing above the printed word SIGNATURE, False when the space is empty, None if not found."""
     import numpy as np
 
+    promise = _caption(lines, ("PROMISETOACT", "WITHOUTADMITTINGGUILT"))
     caption = None
     for line in lines:
-        if _fold(line.text) == "SIGNATURE" and (caption is None or line.top > caption.top):
+        folded = _fold(line.text)
+        like = folded == "SIGNATURE" or (len(folded) >= 7 and (folded.endswith("SIGNATURE") or
+                                                                difflib.SequenceMatcher(None, folded, "SIGNATURE").ratio() >= 0.75))
+        # "SIGNATORE", "SIGNKTURE", "X Signature" (owner 2026-12-23: the word is often read with a letter wrong); below the promise line
+        if like and (promise is None or line.top > promise.top) and (caption is None or line.top > caption.top):
             caption = line
-    promise = _caption(lines, ("PROMISETOACT",))
+    if caption is None and promise is not None:   # the word was not read at all: the space under the promise line
+        h = promise.height
+        band = gray[int(promise.bottom + 0.4 * h): int(promise.bottom + 5.0 * h), max(0, int(promise.left + 3 * h)): int(promise.right)] < INK
+        band = band[band.mean(axis=1) < 0.5] if band.size else band
+        return bool(band.size and float(band.mean()) >= SIGNATURE_INK)
     if caption is None:
         return None
     h = caption.height
@@ -105,6 +115,26 @@ def _signed(gray, lines):
         return None
     band = band[band.mean(axis=1) < 0.5]   # rows that are mostly ink are a printed rule, not writing
     return bool(band.size and float(band.mean()) >= SIGNATURE_INK)
+
+
+DETAIL_LABELS = ("TE", "CI", "PT")
+
+
+def read_details(gray, lines):
+    """"TE", "CI" or "PT": the first of the three Details boxes that is ticked (owner's sheet: TE, then CI, then PT); "" when none is
+    ticked or the Details boxes are not on the page. A box counts only when at least two of the three labels are printed as
+    short labels of their own (so a word like "details" in a sentence never starts a reading)."""
+    labels = {}
+    for line in lines:
+        key = _fold(line.text)
+        if key in DETAIL_LABELS and len(line.text.strip()) <= 6 and key not in labels:
+            labels[key] = line
+    if len(labels) < 2:
+        return ""
+    for name in DETAIL_LABELS:
+        if name in labels and _box_before(gray, labels[name]):
+            return name
+    return ""
 
 
 def fill(results, lines, gray, size):
@@ -127,6 +157,7 @@ def fill(results, lines, gray, size):
         boxes, ticked = court   # no boxes: the court is printed (1); boxes: none ticked 0, one ticked 1, several 9
         value = "1" if boxes == 0 else "0" if ticked == 0 else "1" if ticked == 1 else "9"
     results["NameOfTheCourt"].value = results["AddressOfTheCourt"].value = value
+    results["Details"].value = read_details(gray, lines)   # TE / CI / PT box ticked (owner 2026-12-23); blank when none
     signed = _signed(gray, lines)
     if signed is not None:
         results["Signature"].value = "Y" if signed else "N"
