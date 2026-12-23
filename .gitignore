@@ -23,3 +23,21 @@ __pycache__/
 
 # officer names and badge numbers (from the Phase 3 master list): never pushed
 Source_Code/core/phase3_codes.json
+
+# requirement documents only (owner asked 2026-12-23): the prompts and the field / position / section sheets.
+# Sample data, expected-output sheets, Final output files and the Valid Code lists (officer names) stay local.
+!/Requirements/
+/Requirements/*
+!/Requirements/Citation OCR Prompt.docx
+!/Requirements/CITATION_NEW_OUTPUT_Position_Final_2021.xlsx
+!/Requirements/Revised-CITATION_NEW_Phase 1 field-MUMBAI.XLS
+!/Requirements/Phase 3/
+/Requirements/Phase 3/*
+!/Requirements/Phase 3/Citation OCR Prompt- Phase 3.docx
+!/Requirements/Phase 3/CITATION_NEW_Phase 3 field-MUMBAI.xlsx
+!/Requirements/Phase 3/Phase 3 output positon/
+/Requirements/Phase 3/Phase 3 output positon/*
+!/Requirements/Phase 3/Phase 3 output positon/CITATION_NEW_Phase 3 field-MUMBAI.XLSX
+!/Requirements/Phase 3/Section/
+/Requirements/Phase 3/Section/*
+!/Requirements/Phase 3/Section/Phase3_LocationArea.xls
